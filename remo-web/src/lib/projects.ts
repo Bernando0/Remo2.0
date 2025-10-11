@@ -20,3 +20,23 @@ export async function registerAttachment(projectId: string, payload: any) {
     const { data } = await api.post(`/api/v1/projects/${projectId}/attachments`, payload);
     return data;
 }
+
+export async function updateProject(id: string, data: any) {
+    const res = await api.patch(`/api/v1/projects/${id}`, data);
+    return res.data;
+}
+
+export async function listMyProjects(params: { status?: string; city?: string; page?: number; limit?: number }) {
+    const { data } = await api.get("/api/v1/projects", { params: { mine: 1, ...params } });
+    return data;
+}
+
+export async function deleteAttachment(projectId: string, attachmentId: string) {
+    const { data } = await api.delete(`/api/v1/projects/${projectId}/attachments/${attachmentId}`);
+    return data;
+}
+
+export async function setCoverAttachment(projectId: string, attachmentId: string, isCover: boolean) {
+    const { data } = await api.patch(`/api/v1/projects/${projectId}/attachments/${attachmentId}`, { isCover });
+    return data;
+}

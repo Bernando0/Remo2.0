@@ -19,7 +19,7 @@ export function getAccessToken(): string | null {
 }
 
 api.interceptors.request.use((config) => {
-    const token = getAccessToken();
-    if (token) config.headers.Authorization = `Bearer ${token}`;
+    const t = localStorage.getItem('accessToken'); // имя ключа у тебя своё
+    if (t) config.headers.Authorization = `Bearer ${t}`;
     return config;
 });
