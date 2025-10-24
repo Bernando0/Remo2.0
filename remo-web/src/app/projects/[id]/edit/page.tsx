@@ -1,22 +1,21 @@
-// app/projects/[id]/edit/page.tsx
+// app/(dashboard)/projects/[id]/edit/page.tsx
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-    getProject,
-    updateProject,
-    listAttachments,
-    presign,
-    registerAttachment,
-    deleteAttachment,
-    setCoverAttachment,
+  getProject,
+  updateProject,
+  listProjectAttachments,
+  uploadProjectAttachment,
+  deleteProjectAttachment,
+  setProjectCover,
+  type Project,
+  type ProjectAttachment,
 } from "@/lib/projects";
 import { fetchCategories, type Category } from "@/lib/categories";
+import { fetchCities, type City } from "@/lib/cities";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
@@ -24,426 +23,311 @@ import { toast } from "sonner";
 
 const ACCEPTED = ["image/jpeg", "image/png", "image/webp", "image/avif"];
 const MAX_IMAGE_MB = 20;
-const MAX_FILES_AT_ONCE = 10;
+const makePublicUrl = (u?: string | null) =>
+  !u ? "" : /^https?:\/\//i.test(u) ? u : `${process.env.NEXT_PUBLIC_API_BASE_URL || ""}${u.startsWith("/") ? "" : "/"}${u}`;
 
-const schema = z
-    .object({
-        title: z.string().min(5, "Минимум 5 символов"),
-        description: z.string().min(20, "Минимум 20 символов"),
-        city: z.string().min(2, "Укажите город"),
-        placeType: z.enum(["apartment", "office", "shop", "house", "other"]),
-        areaM2: z.coerce.number().int().positive().optional().nullable(),
-        budgetMin: z.coerce.number().int().nonnegative().optional().nullable(),
-        budgetMax: z.coerce.number().int().optional().nullable(),
-        categories: z.array(z.string()).min(1, "Выберите хотя бы одну категорию"),
-    })
-    .refine(
-        (d) => !d.budgetMin || !d.budgetMax || d.budgetMax >= d.budgetMin,
-        { path: ["budgetMax"], message: "«До» должно быть ≥ «От»" },
-    );
+type NewFile = { file: File; url: string; tmp: string };
 
-type FormData = z.infer<typeof schema>;
-type Attachment = {
-    id: string;
-    url: string;
-    caption?: string | null;
-    isCover: boolean;
-    mime?: string;
-    sizeBytes?: number | null;
-};
+const PROPERTY_TYPES = [
+  { value: "APARTMENT", label: "Квартира" },
+  { value: "HOUSE", label: "Дом" },
+  { value: "OFFICE", label: "Офис" },
+  { value: "RETAIL", label: "Ритейл" },
+  { value: "WAREHOUSE", label: "Склад" },
+  { value: "OTHER", label: "Другое" },
+] as const;
 
-export default function EditProjectPage() {
-    const { id } = useParams<{ id: string }>();
-    const router = useRouter();
-    const qc = useQueryClient();
+export default function ProjectEditPage() {
+  const { id } = useParams<{ id: string }>();
+  const router = useRouter();
+  const qc = useQueryClient();
 
-    // --- data
-    const { data: project, isLoading } = useQuery({
-        queryKey: ["project", id],
-        queryFn: () => getProject(id),
+  const { data: project } = useQuery<Project>({
+    queryKey: ["project", id],
+    queryFn: () => getProject(id),
+  });
+
+  const { data: allCats = [] } = useQuery<Category[]>({
+    queryKey: ["categories"],
+    queryFn: fetchCategories,
+  });
+
+  const { data: allCities = [] } = useQuery<City[]>({
+    queryKey: ["cities"],
+    queryFn: () => fetchCities({ take: 100 }),
+  });
+
+  const { data: shots = [] } = useQuery<ProjectAttachment[]>({
+    queryKey: ["project", id, "attachments"],
+    queryFn: () => listProjectAttachments(id),
+  });
+
+  /* ===== локальная форма ===== */
+  const [title, setTitle] = useState("");
+  const [cityId, setCityId] = useState<string>("");
+  const [description, setDescription] = useState("");
+
+  const [propertyType, setPropertyType] =
+    useState<undefined | (typeof PROPERTY_TYPES)[number]["value"]>(undefined);
+  const [area, setArea] = useState<string>("");
+  const [budgetEstimated, setBudgetEstimated] = useState<string>("");
+
+  const initialCatIds = useMemo(
+    () =>
+      (project as any)?.categoryIds ??
+      (project as any)?.categories?.map((c: any) => String(c.id)) ??
+      [],
+    [project]
+  );
+  const [categoryIds, setCategoryIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (project) {
+      setTitle(project.title ?? "");
+      setCityId(((project as any)?.cityId ?? "") as string);
+      setDescription(project.description ?? "");
+      setCategoryIds(initialCatIds);
+      setPropertyType((project as any)?.propertyType ?? undefined);
+      setArea((project as any)?.area != null ? String((project as any).area) : "");
+      setBudgetEstimated(
+        (project as any)?.budgetEstimated != null
+          ? String((project as any).budgetEstimated)
+          : ""
+      );
+    }
+  }, [project]); // eslint-disable-line
+
+  const toggleCat = (id: string) =>
+    setCategoryIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+
+  // файлы и обложка
+  const [newFiles, setNewFiles] = useState<NewFile[]>([]);
+  useEffect(() => () => newFiles.forEach((n) => URL.revokeObjectURL(n.url)), [newFiles]);
+  const onPick = (files: FileList | null) => {
+    if (!files?.length) return;
+    const start = newFiles.length;
+    const add: NewFile[] = [];
+    Array.from(files).forEach((f, i) => {
+      if (!ACCEPTED.includes(f.type)) return toast.error(`Формат не поддерживается: ${f.name}`);
+      if (f.size > MAX_IMAGE_MB * 1024 * 1024) return toast.error(`> ${MAX_IMAGE_MB}MB: ${f.name}`);
+      add.push({ file: f, url: URL.createObjectURL(f), tmp: `new:${start + i}` });
     });
-    const { data: categories = [] } = useQuery<Category[]>({
-        queryKey: ["categories"],
-        queryFn: fetchCategories,
-    });
-    const {
-        data: attachments = [],
-        isLoading: loadingAtt,
-    } = useQuery<Attachment[]>({
-        queryKey: ["attachments", id],
-        queryFn: () => listAttachments(id),
-    });
+    if (add.length) setNewFiles((p) => [...p, ...add]);
+  };
 
-    const {
-        register,
-        handleSubmit,
-        reset,
-        setValue,
-        watch,
-        formState: { isDirty, isSubmitting, errors },
-    } = useForm<FormData>({
-        resolver: zodResolver(schema),
-        defaultValues: { placeType: "apartment", categories: [] },
-    });
-
-    // --- fill form
-    useEffect(() => {
-        if (!project) return;
-        reset({
-            title: project.title ?? "",
-            description: project.description ?? "",
-            city: project.city ?? "",
-            placeType: project.placeType ?? "apartment",
-            areaM2: project.areaM2 ?? null,
-            budgetMin: project.budgetMin ?? null,
-            budgetMax: project.budgetMax ?? null,
-            categories: project.categories?.map((c: any) => c.id) ?? [],
-        });
-    }, [project, reset]);
-
-    // ---------- STAGED CHANGES (для фото) ----------
-    // текущее "реальное" coverId (из БД)
-    const realCoverId = useMemo(
-        () => attachments.find((a) => a.isCover)?.id || null,
-        [attachments],
-    );
-    // отложенное новое coverId (по умолчанию = текущее из БД)
-    const [pendingCoverId, setPendingCoverId] = useState<string | null>(null);
-    useEffect(() => {
-        setPendingCoverId(realCoverId);
-    }, [realCoverId]);
-
-    // отложенное удаление: множество id
-    const [pendingDeletes, setPendingDeletes] = useState<Set<string>>(new Set());
-    useEffect(() => {
-        // очищаем очередь, если реестр вложений обновился (например, после загрузки)
-        setPendingDeletes((prev) => new Set([...prev].filter((id) => attachments.some((a) => a.id === id))));
-    }, [attachments]);
-
-    const isMarkedForDelete = (attId: string) => pendingDeletes.has(attId);
-
-    const toggleDelete = (attId: string) => {
-        setPendingDeletes((prev) => {
-            const next = new Set(prev);
-            if (next.has(attId)) next.delete(attId);
-            else {
-                next.add(attId);
-                // если удаляем текущую выбранную обложку — сбросим обложку
-                if (pendingCoverId === attId) {
-                    setPendingCoverId(null);
-                }
-            }
-            return next;
-        });
-    };
-
-    const chooseCover = (attId: string) => {
-        if (isMarkedForDelete(attId)) return;
-        // просто меняем pendingCoverId на выбранное
-        setPendingCoverId(attId);
-    };
-
-
-    // ---------- mutations ----------
-    const saveMut = useMutation({
-        mutationFn: async (data: FormData) => {
-            // подтверждение перед сохранением
-            const ok = window.confirm("Сохранить изменения? Это применит изменения фотографий и данных проекта.");
-            if (!ok) return Promise.reject(new Error("CANCELLED"));
-
-            // 1) сохранить основные поля проекта
-            const saved = await updateProject(id, data);
-
-            // 2) применить отложенные операции с вложениями
-            // 2.1 обложка
-            if (pendingCoverId && pendingCoverId !== realCoverId) {
-                await setCoverAttachment(id, pendingCoverId, true);
-            }
-            // если реальная обложка есть, а pendingCoverId = null -> не трогаем (разрешим отсутствие обложки, если надо — можно снять на бэке отдельной ручкой)
-
-            // 2.2 удаления (пачкой последовательных вызовов)
-            for (const attId of pendingDeletes) {
-                await deleteAttachment(id, attId);
-            }
-
-            // invalidate
-            await qc.invalidateQueries({ queryKey: ["attachments", id] });
-            await qc.invalidateQueries({ queryKey: ["project", id] });
-
-            return saved;
-        },
-        onSuccess: () => {
-            toast.success("Изменения сохранены");
-            router.push(`/projects/${id}`);
-        },
-        onError: (e: any) => {
-            if (String(e?.message) === "CANCELLED") return;
-            toast.error(e?.response?.data?.message || e?.message || "Не удалось сохранить");
-        },
+  const [toDelete, setToDelete] = useState<Set<string>>(new Set());
+  const toggleDelete = (attId: string) =>
+    setToDelete((prev) => {
+      const s = new Set(prev);
+      s.has(attId) ? s.delete(attId) : s.add(attId);
+      return s;
     });
 
-    // загрузка новых фото — моментальная (оставляем так для превью и простоты)
-    const [uploading, setUploading] = useState(false);
-    const onPickFiles = async (files: FileList | null) => {
-        if (!files?.length) return;
-        const list = Array.from(files).slice(0, MAX_FILES_AT_ONCE);
-        for (const f of list) {
-            if (!ACCEPTED.includes(f.type)) {
-                toast.error(`Формат не поддерживается: ${f.name}`);
-                continue;
-            }
-            if (f.size > MAX_IMAGE_MB * 1024 * 1024) {
-                toast.error(`Слишком большой файл (> ${MAX_IMAGE_MB}MB): ${f.name}`);
-                continue;
-            }
-            try {
-                setUploading(true);
-                const p = await presign(id, f.type, f.size);
-                await fetch(p.uploadUrl, { method: "PUT", headers: p.headers, body: f });
-                await registerAttachment(id, {
-                    objectKey: p.objectKey,
-                    url: p.url,
-                    mime: f.type,
-                    sizeBytes: f.size,
-                    caption: f.name,
-                    // если до этого не было обложки ни реально, ни в pending — первую загрузку можно сделать обложкой
-                    isCover: !(pendingCoverId || realCoverId),
-                });
-                // обновим данные
-                await qc.invalidateQueries({ queryKey: ["attachments", id] });
-                toast.success(`Загружено: ${f.name}`);
-            } catch (e: any) {
-                toast.error(e?.response?.data?.message ?? e?.message ?? `Ошибка загрузки: ${f.name}`);
-            } finally {
-                setUploading(false);
-            }
-        }
-    };
+  const defaultCover = shots[0]?.id ?? null;
+  const [coverKey, setCoverKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (shots.length && coverKey == null) setCoverKey(defaultCover);
+  }, [shots, coverKey, defaultCover]);
 
-    if (isLoading) return <div className="p-6">Загрузка…</div>;
+  const toNum = (v: string): number | undefined =>
+    v.trim() === "" ? undefined : Number(v);
 
-    const selected = new Set(watch("categories") || []);
-    const toggleCat = (catId: string) => {
-        const next = new Set(selected);
-        next.has(catId) ? next.delete(catId) : next.add(catId);
-        setValue("categories", Array.from(next), { shouldDirty: true });
-    };
+  /* ===== сохранить ===== */
+  const saveMut = useMutation({
+    mutationFn: async () => {
+      const originalCityId = (project as any)?.cityId as string | undefined;
+      const nextCityId = cityId.trim();
+      const looksLikeId = !nextCityId || /^[A-Za-z0-9_-]{6,}$/.test(nextCityId);
 
-    // удобные помощники для карточек
-    const isCoverLocal = (att: Attachment) => pendingCoverId === att.id;
-    const willBeDeleted = (att: Attachment) => pendingDeletes.has(att.id);
+      await updateProject(id, {
+        title: title?.trim() || undefined,
+        description: description?.trim() || undefined,
+        cityId: looksLikeId && nextCityId !== originalCityId ? nextCityId : undefined,
+        categoryIds: categoryIds.length ? categoryIds : undefined,
+        propertyType: propertyType || undefined,
+        area: toNum(area),
+        budgetEstimated: toNum(budgetEstimated),
+      });
 
-    return (
-        <main className="p-6 max-w-3xl mx-auto space-y-5">
-            <div className="flex items-center justify-between gap-4">
-                <h1 className="text-2xl font-semibold">Редактировать проект</h1>
-                <div className="text-sm text-neutral-500">
-                    ID: <code>{id}</code>
-                </div>
-            </div>
+      // новые файлы
+      const map = new Map<string, string>();
+      for (const n of newFiles) {
+        const a = await uploadProjectAttachment(id, n.file);
+        map.set(n.tmp, a.id);
+      }
 
-            <form
-                onSubmit={handleSubmit((d) => saveMut.mutate(d))}
-                className="space-y-5 bg-white rounded-2xl border p-5"
+      // удаление помеченных
+      for (const delId of toDelete) {
+        await deleteProjectAttachment(id, delId);
+      }
+
+      // обложка
+      if (coverKey) {
+        let realId = coverKey;
+        if (coverKey.startsWith("new:")) realId = map.get(coverKey) || "";
+        if (realId && !toDelete.has(realId)) await setProjectCover(id, realId);
+      }
+    },
+    onSuccess: async () => {
+      toast.success("Проект сохранён");
+      setNewFiles([]);
+      setToDelete(new Set());
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["project", id] }),
+        qc.invalidateQueries({ queryKey: ["project", id, "attachments"] }),
+      ]);
+      router.push(`/projects/${id}`);
+    },
+    onError: (e: any) => toast.error(e?.response?.data?.message ?? "Ошибка сохранения"),
+  });
+
+  if (!project) return <div className="p-6">Загрузка…</div>;
+
+  return (
+    <main className="mx-auto max-w-4xl p-6 space-y-8">
+      <header className="flex items-center justify-between">
+        <h1 className="text-2xl font-semibold">Редактирование проекта</h1>
+        <Button variant="secondary" onClick={() => router.push(`/projects/${id}`)}>Назад к проекту</Button>
+      </header>
+
+      {/* Основные поля */}
+      <section className="rounded-2xl border bg-white p-5 space-y-3">
+        <Input placeholder="Название проекта" value={title} onChange={(e) => setTitle(e.target.value)} />
+
+        {/* cityId */}
+        <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+          <div>
+            <label className="mb-1 block text-sm text-neutral-600">Город</label>
+            <select
+              className="h-10 rounded-md border px-3 w-full"
+              value={cityId || ""}
+              onChange={(e) => setCityId(e.target.value)}
             >
-                <div className="space-y-2">
-                    <label className="text-sm font-medium">Заголовок</label>
-                    <Input placeholder="Напр. Ремонт кухни 15м²" {...register("title")} />
-                    {errors.title && (
-                        <p className="text-sm text-red-600">{errors.title.message}</p>
-                    )}
-                </div>
+              <option value="">— не менять —</option>
+              {allCities.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.nameRu || c.nameEn || c.slug || c.id}
+                </option>
+              ))}
+            </select>
+          </div>
+          {/* <div>
+            <label className="mb-1 block text-sm text-neutral-600">или ID</label>
+            <Input placeholder="cityId" value={cityId} onChange={(e) => setCityId(e.target.value)} />
+          </div> */}
+        </div>
 
-                <div className="space-y-2">
-                    <label className="text-sm font-medium">Описание</label>
-                    <Textarea
-                        rows={6}
-                        placeholder="Кратко опишите задачи и ожидания…"
-                        {...register("description")}
-                    />
-                    {errors.description && (
-                        <p className="text-sm text-red-600">{errors.description.message}</p>
-                    )}
-                </div>
+        <Textarea rows={6} placeholder="Описание" value={description} onChange={(e) => setDescription(e.target.value)} />
 
-                <div className="grid sm:grid-cols-4 gap-3">
-                    <div className="space-y-2 sm:col-span-2">
-                        <label className="text-sm font-medium">Город</label>
-                        <Input placeholder="Almaty" {...register("city")} />
-                        {errors.city && (
-                            <p className="text-sm text-red-600">{errors.city.message}</p>
-                        )}
-                    </div>
+        {/* Тип / Площадь / Бюджет */}
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="sm:col-span-1">
+            <label className="mb-1 block text-sm text-neutral-600">Тип помещения</label>
+            <select
+              className="w-full h-10 rounded-md border px-3"
+              value={propertyType ?? ""}
+              onChange={(e) => setPropertyType((e.target.value || undefined) as any)}
+            >
+              <option value="">— не указано —</option>
+              {PROPERTY_TYPES.map((t) => (
+                <option key={t.value} value={t.value}>{t.label}</option>
+              ))}
+            </select>
+          </div>
+          <div className="sm:col-span-1">
+            <label className="mb-1 block text-sm text-neutral-600">Площадь, м²</label>
+            <Input type="number" inputMode="decimal" placeholder="Напр. 45" value={area} onChange={(e) => setArea(e.target.value)} />
+          </div>
+          <div className="sm:col-span-1">
+            <label className="mb-1 block text-sm text-neutral-600">Бюджет, ₸</label>
+            <Input type="number" inputMode="numeric" placeholder="Напр. 900000" value={budgetEstimated} onChange={(e) => setBudgetEstimated(e.target.value)} />
+          </div>
+        </div>
+      </section>
 
-                    <div className="space-y-2">
-                        <label className="text-sm font-medium">Тип помещения</label>
-                        <select
-                            className="h-10 rounded-md border px-3 w-full bg-white"
-                            {...register("placeType")}
-                        >
-                            <option value="apartment">Квартира</option>
-                            <option value="house">Дом</option>
-                            <option value="office">Офис</option>
-                            <option value="shop">Коммерция</option>
-                            <option value="other">Другое</option>
-                        </select>
-                    </div>
+      {/* Категории */}
+      <section className="rounded-2xl border bg-white p-5 space-y-3">
+        <h2 className="font-medium">Категории</h2>
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+          {allCats.map((c) => {
+            const label = c.name ?? (c as any).title ?? (c as any).nameRu ?? (c as any).slug ?? c.id;
+            const active = categoryIds.includes(c.id);
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => toggleCat(c.id)}
+                className={`px-3 py-2 rounded-xl border ${active ? "bg-black text-white" : "bg-white"}`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
-                    <div className="space-y-2">
-                        <label className="text-sm font-medium">Площадь (м²)</label>
-                        <Input type="number" inputMode="numeric" {...register("areaM2")} />
-                    </div>
-                </div>
+      {/* Фото/галерея */}
+      <section className="rounded-2xl border bg-white p-5 space-y-4" id="gallery">
+        <div className="flex items-start justify-between gap-4">
+          <h2 className="font-medium">Фотографии</h2>
+          <label className="inline-flex items-center px-3 h-10 rounded-md border cursor-pointer">
+            <input type="file" accept={ACCEPTED.join(",")} multiple className="hidden" onChange={(e) => onPick(e.target.files)} />
+            Добавить фото
+          </label>
+        </div>
 
-                <div className="grid sm:grid-cols-3 gap-3">
-                    <div className="space-y-2">
-                        <label className="text-sm font-medium">Бюджет от</label>
-                        <Input type="number" inputMode="numeric" {...register("budgetMin")} />
-                    </div>
-                    <div className="space-y-2 sm:col-span-2">
-                        <label className="text-sm font-medium">Бюджет до</label>
-                        <Input type="number" inputMode="numeric" {...register("budgetMax")} />
-                        {errors.budgetMax && (
-                            <p className="text-sm text-red-600">{errors.budgetMax.message}</p>
-                        )}
-                    </div>
-                </div>
+        {!!newFiles.length && (
+          <>
+            <div className="text-sm font-medium">Новые (загрузятся при сохранении):</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+              {newFiles.map((n) => (
+                <figure key={n.tmp} className="relative border rounded-lg overflow-hidden">
+                  <img src={n.url} className="h-40 w-full object-cover" alt="" />
+                  <label className="absolute top-2 left-2 bg-white/80 rounded px-2 py-1 text-xs inline-flex items-center gap-1">
+                    <input type="radio" name="cover" checked={coverKey === n.tmp} onChange={() => setCoverKey(n.tmp)} /> Обложка
+                  </label>
+                  <button type="button" className="absolute top-2 right-2 bg-black/70 text-white text-xs px-2 py-1 rounded" onClick={() => setNewFiles((p) => p.filter((x) => x.tmp !== n.tmp))}>Убрать</button>
+                </figure>
+              ))}
+            </div>
+          </>
+        )}
 
-                <div className="space-y-2">
-                    <label className="text-sm font-medium">Категории</label>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        {categories.map((c) => {
-                            const active = selected.has(c.id);
-                            return (
-                                <button
-                                    key={c.id}
-                                    type="button"
-                                    onClick={() => toggleCat(c.id)}
-                                    className={`px-3 py-2 rounded-xl border transition text-sm ${
-                                        active ? "bg-black text-white border-black" : "bg-white"
-                                    }`}
-                                >
-                                    {c.name}
-                                </button>
-                            );
-                        })}
-                    </div>
-                    {errors.categories && (
-                        <p className="text-sm text-red-600">{errors.categories.message}</p>
-                    )}
-                </div>
-
-                {/* ======= Фото ======= */}
-                <section className="space-y-3 pt-2">
-                    <div className="flex items-center justify-between">
-                        <h2 className="font-medium">Фотографии</h2>
-                        <label className="inline-flex items-center px-3 h-10 rounded-md border cursor-pointer text-sm bg-neutral-50 hover:bg-neutral-100">
-                            <input
-                                type="file"
-                                multiple
-                                accept={ACCEPTED.join(",")}
-                                className="hidden"
-                                onChange={(e) => onPickFiles(e.target.files)}
-                            />
-                            {uploading ? "Загружаем…" : "Добавить фото"}
-                        </label>
-                    </div>
-
-                    {loadingAtt ? (
-                        <div className="text-sm text-neutral-500">Загрузка фото…</div>
-                    ) : attachments.length ? (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                            {attachments.map((a) => {
-                                const cover = isCoverLocal(a);
-                                const del = willBeDeleted(a);
-                                return (
-                                    <figure
-                                        key={a.id}
-                                        className={`relative rounded-lg border overflow-hidden group ${
-                                            del ? "opacity-60 ring-2 ring-red-400" : ""
-                                        }`}
-                                    >
-                                        <img
-                                            src={a.url}
-                                            alt={a.caption ?? ""}
-                                            className="h-40 w-full object-cover"
-                                        />
-
-                                        {/* бейджи */}
-                                        {cover && (
-                                            <span className="absolute top-2 left-2 rounded-md bg-black/70 text-white text-[10px] px-2 py-1">
-                        Обложка (локально)
-                      </span>
-                                        )}
-                                        {del && (
-                                            <span className="absolute top-2 right-2 rounded-md bg-red-600 text-white text-[10px] px-2 py-1">
-                        Будет удалено
-                      </span>
-                                        )}
-
-                                        {/* затемнение при hover + кнопки */}
-                                        <div className="absolute inset-0 hidden group-hover:flex flex-col justify-end p-2 gap-2 bg-gradient-to-t from-black/70 via-black/10 to-transparent">
-                                            <div className="flex gap-2">
-                                                <Button
-                                                    type="button"
-                                                    size="sm"
-                                                    className="h-8 text-xs"
-                                                    variant={cover ? "secondary" : "default"}
-                                                    onClick={(e) => { e.preventDefault(); chooseCover(a.id); }}
-                                                    disabled={del}
-                                                >
-                                                    {cover ? "Выбрана как обложка" : "Сделать обложкой"}
-                                                </Button>
-
-                                                <Button
-                                                    type="button"
-                                                    size="sm"
-                                                    className="h-8 text-xs ml-auto"
-                                                    variant={del ? "secondary" : "destructive"}
-                                                    onClick={(e) => { e.preventDefault(); toggleDelete(a.id); }}
-                                                >
-                                                    {del ? "Отменить удаление" : "Удалить"}
-                                                </Button>
-                                            </div>
-                                        </div>
-
-                                        <figcaption className="mt-1 p-2 text-xs text-neutral-700 truncate">
-                                            {a.caption ?? ""}
-                                        </figcaption>
-                                    </figure>
-                                );
-                            })}
-                        </div>
-                    ) : (
-                        <div className="text-sm text-neutral-500">
-                            Фото пока нет. Добавьте первые изображения проекта.
-                        </div>
-                    )}
-
-                    <p className="text-xs text-neutral-500">
-                        Обложкой может быть только одно фото. Удаления и выбор обложки применяются при нажатии «Сохранить».
-                    </p>
-                </section>
-
-                {/* ======= CTA ======= */}
-                <div className="flex items-center gap-2 pt-2">
-                    <Button type="submit" disabled={isSubmitting || saveMut.isPending}>
-                        {isSubmitting || saveMut.isPending ? "Сохраняем…" : "Сохранить"}
-                    </Button>
-                    <Button
-                        type="button"
-                        variant="ghost"
-                        onClick={() => router.push(`/projects/${id}`)}
+        <div>
+          <div className="text-sm font-medium mb-2">Текущие:</div>
+          {shots.length ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+              {shots.map((a) => {
+                const marked = toDelete.has(a.id);
+                return (
+                  <figure key={a.id} className="relative border rounded-lg overflow-hidden">
+                    <img src={makePublicUrl(a.url)} alt={a.filename} className="h-40 w-full object-cover" />
+                    <label className="absolute top-2 left-2 bg-white/80 rounded px-2 py-1 text-xs inline-flex items-center gap-1">
+                      <input type="radio" name="cover" checked={coverKey === a.id} onChange={() => setCoverKey(a.id)} disabled={marked} />
+                      Обложка
+                    </label>
+                    <button
+                      type="button"
+                      className={`absolute top-2 right-2 text-xs px-2 py-1 rounded ${marked ? "bg-red-600 text-white" : "bg-black/70 text-white"}`}
+                      onClick={() => toggleDelete(a.id)}
                     >
-                        Отмена
-                    </Button>
-                    {(isDirty || pendingDeletes.size > 0 || pendingCoverId !== realCoverId) && (
-                        <span className="text-xs text-amber-600">
-              Есть несохранённые изменения
-            </span>
-                    )}
-                </div>
-            </form>
-        </main>
-    );
+                      {marked ? "Отменить" : "Удалить"}
+                    </button>
+                    {marked && <span className="absolute bottom-2 left-2 bg-red-600 text-white text-xs px-2 py-1 rounded">К удалению</span>}
+                  </figure>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-sm text-neutral-500">Пока нет фото.</div>
+          )}
+        </div>
+      </section>
+
+      <div className="flex justify-end">
+        <Button onClick={() => saveMut.mutate()} disabled={saveMut.isPending}>
+          {saveMut.isPending ? "Сохраняем…" : "Сохранить"}
+        </Button>
+      </div>
+    </main>
+  );
 }

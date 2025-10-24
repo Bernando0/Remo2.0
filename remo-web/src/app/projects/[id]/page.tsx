@@ -1,198 +1,187 @@
 // app/projects/[id]/page.tsx
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { getProject, listAttachments } from "@/lib/projects";
+import {
+  getProject,
+  listProjectAttachments,
+  type Project,
+  type ProjectAttachment,
+} from "@/lib/projects";
+import { fetchCategories, type Category } from "@/lib/categories";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/stores/auth";
+import { ContactButton } from "@/components/chat/ContactButton";
+import RecommendedContractors from "./RecommendedContractors";
+import { useProjectActivity } from "@/stores/projectActivity";
 
-// --- утилита чтения роли/юзера из accessToken
-type Role = "CLIENT" | "CONTRACTOR" | "ADMIN";
-function useAuthInfo() {
-    const [me, setMe] = useState<{ sub: string | null; role: Role | null }>({ sub: null, role: null });
-    useEffect(() => {
-        try {
-            const t = localStorage.getItem("accessToken");
-            if (!t) return;
-            const [, b64] = t.split(".");
-            const json = JSON.parse(atob(b64.replace(/-/g, "+").replace(/_/g, "/")));
-            setMe({ sub: json.sub ?? null, role: json.role ?? null });
-        } catch {
-            setMe({ sub: null, role: null });
-        }
-    }, []);
-    return me;
+const makePublicUrl = (u?: string | null) => {
+  if (!u) return "";
+  if (/^https?:\/\//i.test(u)) return u;
+  const base = process.env.NEXT_PUBLIC_API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE || "";
+  return `${base}${u.startsWith("/") ? "" : "/"}${u}`;
+};
+
+function pickCatName(c: any): string | null {
+  return c?.name ?? c?.title ?? c?.nameRu ?? c?.nameEn ?? c?.slug ?? null;
 }
 
-// --- простые UI кирпичики
-function Badge({ children, intent = "default" }: { children: React.ReactNode; intent?: "default" | "green" | "blue" | "amber" | "gray" }) {
-    const map: Record<string, string> = {
-        default: "bg-neutral-100 text-neutral-700",
-        green: "bg-emerald-100 text-emerald-700",
-        blue: "bg-blue-100 text-blue-700",
-        amber: "bg-amber-100 text-amber-700",
-        gray: "bg-neutral-100 text-neutral-700",
-    };
-    return <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium ${map[intent]}`}>{children}</span>;
-}
-function Stat({ label, value }: { label: string; value?: React.ReactNode }) {
-    return (
-        <div className="rounded-xl border bg-white p-4">
-            <div className="text-xs text-neutral-500">{label}</div>
-            <div className="mt-1 text-sm font-medium">{value ?? "—"}</div>
+const PROPERTY_LABEL: Record<string, string> = {
+  APARTMENT: "Квартира",
+  HOUSE: "Дом",
+  OFFICE: "Офис",
+  RETAIL: "Ритейл",
+  WAREHOUSE: "Склад",
+  OTHER: "Другое",
+};
+
+export default function ProjectViewPage() {
+  const { id } = useParams<{ id: string }>();
+  const router = useRouter();
+  const { me } = useAuth();
+  const { markAsViewed } = useProjectActivity();
+
+  useEffect(() => {
+    if (id) markAsViewed(id);
+  }, [id, markAsViewed]);
+
+  const { data: project } = useQuery<Project>({
+    queryKey: ["project", id],
+    queryFn: () => getProject(id),
+  });
+
+  const { data: shots = [] } = useQuery<ProjectAttachment[]>({
+    queryKey: ["project", id, "attachments"],
+    queryFn: () => listProjectAttachments(id),
+  });
+
+  const { data: allCats = [] } = useQuery<Category[]>({
+    queryKey: ["categories"],
+    queryFn: fetchCategories,
+  });
+
+  const catNames = useMemo(() => {
+    if (!project) return [] as string[];
+
+    const direct = Array.isArray((project as any)?.categories)
+      ? (project as any).categories.map((c: any) => pickCatName(c)).filter(Boolean)
+      : [];
+
+    if (direct.length) return direct as string[];
+
+    const byId = new Map((allCats || []).map((c: any) => [String(c.id), pickCatName(c)]));
+    const rawIds =
+      (project as any)?.categoryIds ??
+      (project as any)?.categoryIdList ??
+      [];
+    const ids = Array.isArray(rawIds) ? rawIds : [rawIds];
+    return ids.map((cid: any) => byId.get(String(cid))).filter(Boolean) as string[];
+  }, [project, allCats]);
+
+  if (!project) return <div className="p-6">Загрузка…</div>;
+
+  const role = me?.role;
+  const isClient = role === "CLIENT";
+  const isContractor = role === "CONTRACTOR";
+  const ownerId = (project as any)?.clientId;
+  const isOwner = isClient && ownerId && String(me?.id) === String(ownerId);
+
+  const propertyType = (project as any)?.propertyType as string | undefined;
+  const area = (project as any)?.area as number | undefined;
+  const budgetEstimated = (project as any)?.budgetEstimated as number | undefined;
+  const cityId = (project as any)?.cityId as string | undefined;
+
+  return (
+    <main className="mx-auto max-w-4xl p-6 space-y-6">
+      {/* Шапка */}
+      <section className="relative rounded-2xl border bg-white p-5">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-semibold">{project.title}</h1>
+
+            <div className="mt-2 flex flex-wrap gap-2 text-sm text-neutral-700">
+              {cityId && (
+                <span className="inline-flex items-center rounded-full border px-2 py-0.5 bg-neutral-50">
+                  Город ID: {cityId}
+                </span>
+              )}
+              {propertyType && (
+                <span className="inline-flex items-center rounded-full border px-2 py-0.5 bg-neutral-50">
+                  Тип: {PROPERTY_LABEL[propertyType] ?? propertyType}
+                </span>
+              )}
+              {typeof area === "number" && (
+                <span className="inline-flex items-center rounded-full border px-2 py-0.5 bg-neutral-50">
+                  Площадь: {area} м²
+                </span>
+              )}
+              {typeof budgetEstimated === "number" && (
+                <span className="inline-flex items-center rounded-full border px-2 py-0.5 bg-neutral-50">
+                  Бюджет: {budgetEstimated.toLocaleString("ru-RU")} ₸
+                </span>
+              )}
+            </div>
+
+            {project.description && (
+              <p className="mt-4 leading-7 text-neutral-800 whitespace-pre-wrap">
+                {project.description}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2 shrink-0">
+            {isOwner && (
+              <Button variant="secondary" onClick={() => router.push(`/projects/${project.id}/edit`)}>
+                Редактировать проект
+              </Button>
+            )}
+            {isContractor && <ContactButton projectId={project.id} />}
+          </div>
         </div>
-    );
-}
+      </section>
 
-export default function ProjectPage() {
-    const { id } = useParams<{ id: string }>();
-    const router = useRouter();
-    const me = useAuthInfo();
+      {/* Категории */}
+      <section className="rounded-2xl border bg-white p-5">
+        <h2 className="font-medium mb-3">Категории</h2>
+        {catNames.length ? (
+          <div className="flex flex-wrap gap-2">
+            {catNames.map((name) => (
+              <span key={name} className="inline-flex items-center px-3 py-1 rounded-full border bg-white">
+                {name}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <div className="text-sm text-neutral-500">Категории не указаны.</div>
+        )}
+      </section>
 
-    const { data: project, isLoading: loadingProject } = useQuery({ queryKey: ["project", id], queryFn: () => getProject(id) });
-    const { data: attachments = [], isLoading: loadingAtt } = useQuery({ queryKey: ["attachments", id], queryFn: () => listAttachments(id) });
+      {/* Фото */}
+      <section className="rounded-2xl border bg-white p-5">
+        <h3 className="font-medium mb-3">Фотографии</h3>
+        {shots.length ? (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+            {shots.map((a) => (
+              <figure key={a.id} className="relative">
+                <img
+                  src={makePublicUrl(a.url) || makePublicUrl(`/attachments/${a.id}`) || ""}
+                  alt={a.filename || "Фото"}
+                  className="w-full h-40 rounded-lg border object-cover"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </figure>
+            ))}
+          </div>
+        ) : (
+          <div className="text-sm text-neutral-500">Пока нет фото.</div>
+        )}
+      </section>
 
-    const isOwner = useMemo(() => !!project && !!me.sub && project.clientId === me.sub, [project, me.sub]);
-
-    const statusIntent: Record<string, "blue" | "green" | "amber" | "gray"> = { OPEN: "blue", IN_TALK: "amber", CLOSED: "green", ARCHIVED: "gray" };
-    const placeTypeLabel: Record<string, string> = {
-        apartment: "Квартира",
-        house: "Дом",
-        office: "Офис",
-        shop: "Коммерция",
-        other: "Другое помещение",
-    };
-
-    const budget = useMemo(() => {
-        if (!project) return "—";
-        const { budgetMin, budgetMax } = project as any;
-        if (budgetMin && budgetMax) return `${budgetMin.toLocaleString()}–${budgetMax.toLocaleString()} ₸`;
-        if (budgetMin) return `от ${budgetMin.toLocaleString()} ₸`;
-        if (budgetMax) return `до ${budgetMax.toLocaleString()} ₸`;
-        return "не указан";
-    }, [project]);
-
-    const created = useMemo(() => {
-        if (!project?.createdAt) return "—";
-        return new Date(project.createdAt).toLocaleString("ru-RU", { year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-    }, [project]);
-
-    // лайтбокс
-    const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-
-    if (loadingProject) return <div className="p-6">Загрузка…</div>;
-    if (!project) return <div className="p-6 text-red-600">Проект не найден</div>;
-
-    return (
-        <main className="mx-auto max-w-5xl p-6 space-y-6">
-            {/* header */}
-            <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div className="space-y-1">
-                    <h1 className="text-2xl font-semibold">{project.title}</h1>
-                    <div className="flex flex-wrap gap-2">
-                        <Badge intent={statusIntent[project.status] ?? "gray"}>{project.status}</Badge>
-                        <Badge>{placeTypeLabel[project.placeType] ?? project.placeType}</Badge>
-                    </div>
-                </div>
-
-                <div className="flex gap-2">
-                    {/* Только подрядчик */}
-                    {me.role === "CONTRACTOR" && (
-                        <Button onClick={() => router.push(`/chat/start?projectId=${id}`)}>Связаться по проекту</Button>
-                    )}
-                    {/* Для клиента (владельца) – переход к поиску подрядчика */}
-                    {isOwner && me.role === "CLIENT" && (
-                        <Button onClick={() => router.push(`/contractors?projectId=${id}`)}>Найти подрядчика</Button>
-                    )}
-                    {/* Редактирование для владельца и админа */}
-                    {(isOwner || me.role === "ADMIN") && (
-                        <Button variant="outline" onClick={() => router.push(`/projects/${id}/edit`)}>Редактировать</Button>
-                    )}
-                </div>
-            </header>
-
-            {/* основные характеристики */}
-            <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <Stat label="Город" value={project.city} />
-                <Stat label="Площадь" value={project.areaM2 ? `${project.areaM2} м²` : "—"} />
-                <Stat label="Бюджет" value={budget} />
-                <Stat label="Создан" value={created} />
-            </section>
-
-            {/* категории */}
-            {project.categories?.length > 0 && (
-                <section className="rounded-xl border bg-white p-5">
-                    <h2 className="font-medium mb-2">Категории</h2>
-                    <div className="flex flex-wrap gap-2">
-                        {project.categories.map((c: any) => (
-                            <Badge key={c.id}>{c.name}</Badge>
-                        ))}
-                    </div>
-                </section>
-            )}
-
-            {/* описание */}
-            <section className="rounded-xl border bg-white p-5">
-                <h2 className="font-medium mb-2">Описание</h2>
-                <p className="text-sm leading-6 whitespace-pre-wrap">{project.description}</p>
-            </section>
-
-            {/* фотографии */}
-            <section className="rounded-xl border bg-white p-5">
-                <h2 className="font-medium">Фотографии</h2>
-                {loadingAtt ? (
-                    <div className="mt-3 text-sm text-neutral-500">Загрузка фото…</div>
-                ) : attachments.length ? (
-                    <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                        {attachments.map((a: any) => (
-                            <figure key={a.id} className="relative">
-                                <button
-                                    type="button"
-                                    className="block w-full"
-                                    onClick={() => setPreviewUrl(a.url)}
-                                    title="Открыть"
-                                >
-                                    <img
-                                        src={a.url}
-                                        alt=""
-                                        className="h-40 w-full object-cover rounded-lg border"
-                                    />
-                                </button>
-                                {a.isCover && (
-                                    <span className="absolute top-2 left-2 rounded-md bg-black/70 text-white text-[10px] px-2 py-1">
-                    Обложка
-                  </span>
-                                )}
-                            </figure>
-                        ))}
-                    </div>
-                ) : (
-                    <div className="mt-3 text-sm text-neutral-500">Пока нет фотографий.</div>
-                )}
-            </section>
-
-            {/* Лайтбокс */}
-            {previewUrl && (
-                <div
-                    className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
-                    onClick={() => setPreviewUrl(null)}
-                >
-                    <img
-                        src={previewUrl}
-                        alt=""
-                        className="max-h-[90vh] max-w-[95vw] rounded-xl shadow-2xl"
-                        onClick={(e) => e.stopPropagation()}
-                    />
-                    <button
-                        type="button"
-                        className="absolute top-4 right-4 h-10 px-4 rounded-lg bg-white/90 hover:bg-white text-sm font-medium"
-                        onClick={() => setPreviewUrl(null)}
-                    >
-                        Закрыть
-                    </button>
-                </div>
-            )}
-        </main>
-    );
+      {/* Рекомендации для клиента */}
+      {!isContractor && <RecommendedContractors projectId={project.id} />}
+    </main>
+  );
 }

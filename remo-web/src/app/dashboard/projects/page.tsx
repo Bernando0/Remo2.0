@@ -1,88 +1,76 @@
+// app/(dashboard)/projects/page.tsx
 "use client";
 
-import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { listMyProjects } from "@/lib/projects";
-import Link from "next/link";
-
-const STATUS = ["OPEN","IN_TALK","CLOSED","ARCHIVED"] as const;
+import { listMyProjects, type Project } from "@/lib/projects";
+import { fetchCities, type City } from "@/lib/cities";
+import { ProjectCard } from "@/components/ProjectCard";
 
 export default function MyProjectsPage() {
-    const [status, setStatus] = useState<string>("ALL");
-    const [qCity, setQCity] = useState("");
-    const [page, setPage] = useState(1);
+  const { data: projects = [], isLoading } = useQuery<Project[]>({
+    queryKey: ["my-projects", { status: "OPEN" }],
+    queryFn: () => listMyProjects({ status: "OPEN", take: 20 }),
+  });
 
-    const { data, isLoading } = useQuery({
-        queryKey: ["my-projects", { status, qCity, page }],
-        queryFn: () => listMyProjects({ status: status === "ALL" ? undefined : status, city: qCity || undefined, page, limit: 20 }),
-    });
+  // Подтянем справочник городов
+  const { data: cities = [] } = useQuery<City[]>({
+    queryKey: ["cities", { take: 100 }],
+    queryFn: () => fetchCities({ take: 100 }),
+    staleTime: 5 * 60 * 1000,
+  });
 
-    const total = data?.total || 0;
-    const pages = useMemo(() => Math.max(1, Math.ceil(total / (data?.limit || 20))), [total, data?.limit]);
+  const cityNameById = (id?: string | null) => {
+    if (!id) return "";
+    const c = cities.find((x) => String(x.id) === String(id));
+    return c?.nameRu || c?.nameEn || c?.slug || String(id);
+  };
 
+  if (isLoading) {
+    return <div className="text-center py-12 text-neutral-500">Загрузка…</div>;
+  }
+
+  if (!projects.length) {
     return (
-        <div className="space-y-4">
-            <h1 className="text-2xl font-semibold">Мои проекты</h1>
-
-            <div className="flex flex-wrap gap-2 items-center">
-                <select className="h-10 rounded-lg border px-3" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
-                    <option value="ALL">Все статусы</option>
-                    {STATUS.map(s => <option key={s} value={s}>{s}</option>)}
-                </select>
-                <input
-                    value={qCity}
-                    onChange={(e) => { setQCity(e.target.value); setPage(1); }}
-                    placeholder="Город"
-                    className="h-10 rounded-lg border px-3"
-                />
-            </div>
-
-            <div className="rounded-2xl border bg-white">
-                {isLoading ? (
-                    <div className="p-6">Загрузка…</div>
-                ) : (data?.data?.length ? (
-                    <ul className="divide-y">
-                        {data.data.map((p: any) => (
-                            <li key={p.id} className="p-4 flex items-start justify-between gap-4">
-                                <div>
-                                    <div className="font-medium">{p.title}</div>
-                                    <div className="text-sm text-neutral-600 line-clamp-2">{p.description}</div>
-                                    <div className="text-xs mt-1 text-neutral-500">
-                                        {p.city || "—"} • {p.placeType} • статус: {p.status}
-                                    </div>
-                                </div>
-                                <div className="flex gap-2 shrink-0">
-                                    <Link className="underline" href={`/projects/${p.id}`}>Открыть</Link>
-                                    <Link className="underline" href={`/projects/${p.id}/edit`}>Редактировать</Link>
-                                </div>
-                            </li>
-                        ))}
-                    </ul>
-                ) : (
-                    <div className="p-6 text-neutral-600">Нет проектов по фильтрам.</div>
-                ))}
-            </div>
-
-            {/* пагинация */}
-            {pages > 1 && (
-                <div className="flex gap-2 items-center">
-                    <button
-                        disabled={page <= 1}
-                        onClick={() => setPage((p) => Math.max(1, p - 1))}
-                        className="px-3 h-9 rounded-lg border disabled:opacity-50"
-                    >
-                        Назад
-                    </button>
-                    <div className="text-sm">Стр. {page} из {pages}</div>
-                    <button
-                        disabled={page >= pages}
-                        onClick={() => setPage((p) => Math.min(pages, p + 1))}
-                        className="px-3 h-9 rounded-lg border disabled:opacity-50"
-                    >
-                        Вперёд
-                    </button>
-                </div>
-            )}
-        </div>
+      <div className="text-center py-12 text-neutral-600">
+        Нет проектов по фильтрам.
+      </div>
     );
+  }
+
+  return (
+    <div className="space-y-6">
+      <header>
+        <h1 className="text-2xl font-semibold">Мои проекты</h1>
+      </header>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        {projects.map((p) => {
+          const cityText =
+            typeof (p as any).city === "object"
+              ? ((p as any).city?.nameRu || (p as any).city?.nameEn || (p as any).city?.slug || (p as any).city?.id)
+              : cityNameById((p as any).cityId) || ((p as any).city ?? "");
+
+          const pt = (p as any).propertyType as string | undefined;
+          const area = (p as any).area as number | undefined;
+          const budget = (p as any).budgetEstimated as number | undefined;
+          const photos = (p as any).photos as string[] | undefined;
+          const description = (p as any).description as string | undefined;
+
+          return (
+            <ProjectCard
+              key={p.id}
+              id={p.id}
+              title={p.title}
+              description={description}
+              city={cityText}
+              budget={budget}
+              photos={photos}
+              propertyType={pt}
+              area={area}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
 }
