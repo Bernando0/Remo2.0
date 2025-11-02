@@ -1,28 +1,19 @@
-// app/projects/new/page.tsx
+// app/(dashboard)/projects/new/page.tsx
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useForm, type FieldErrors } from "react-hook-form";
-import { z } from "zod";
-import { zodResolver } from "@hookform/resolvers/zod";
+import { useRouter } from "next/navigation";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+
+import { useAuth } from "@/stores/auth";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
-import { useRouter } from "next/navigation";
-import {
-  createProject,
-  uploadProjectAttachment,
-  setProjectCover,
-  type Project,
-} from "@/lib/projects";
-import { fetchCategories, type Category } from "@/lib/categories";
-import { fetchCities, type City } from "@/lib/cities";
-import { useAuth } from "@/stores/auth";
 
-const MAX_FILES = 10;
-const MAX_IMAGE_SIZE_MB = 20;
-const ACCEPTED = ["image/jpeg", "image/png", "image/webp", "image/avif"] as const;
+import { fetchCities, type City } from "@/lib/cities";
+import { fetchServices, mapToProjectServices, type Service } from "@/lib/services";
+import { createProject } from "@/lib/projects";
 
 const PROPERTY_TYPES = [
   { value: "APARTMENT", label: "Квартира" },
@@ -33,293 +24,231 @@ const PROPERTY_TYPES = [
   { value: "OTHER", label: "Другое" },
 ] as const;
 
-const toNumOrUndef = (v: unknown) => {
-  if (v === "" || v === null || v === undefined) return undefined;
-  if (typeof v === "number" && !Number.isNaN(v)) return v;
-  if (typeof v === "string" && v.trim() !== "" && !Number.isNaN(Number(v))) return Number(v);
-  return undefined;
+type NewForm = {
+  title: string;
+  cityId: string;
+  description: string;
+  propertyType?: (typeof PROPERTY_TYPES)[number]["value"];
+  area?: string;             // вводим как строку, конвертим перед отправкой
+  budgetEstimated?: string;  // вводим как строку, конвертим перед отправкой
 };
 
-const schema = z.object({
-  title: z.string().min(5, "Минимум 5 символов"),
-  description: z.string().min(20, "Минимум 20 символов"),
-  cityId: z.string().min(1, "Выберите город"),
-  categoryIds: z.array(z.string()).min(1, "Выберите хотя бы одну категорию"),
-  propertyType: z.enum(["APARTMENT","HOUSE","OFFICE","RETAIL","WAREHOUSE","OTHER"] as const).optional().nullable(),
-  area: z.preprocess(toNumOrUndef, z.number().positive("> 0").optional()),
-  budgetEstimated: z.preprocess(toNumOrUndef, z.number().nonnegative("≥ 0").optional()),
-});
-type FormData = z.infer<typeof schema>;
+// простой пикер (если у тебя уже есть общий — используй его)
+import ServiceCategoryPicker from "@/components/ServiceCategoryPicker";
 
-type PickedFile = { file: File; url: string; progress: number; error?: string };
-
-export default function NewProjectOneStep() {
+export default function ProjectCreatePage() {
   const router = useRouter();
-  const { me, loading } = useAuth();
-  const [cats, setCats] = useState<Category[]>([]);
-  const [cities, setCities] = useState<City[]>([]);
-  const [picked, setPicked] = useState<PickedFile[]>([]);
-  const [submitting, setSubmitting] = useState(false);
+  const qc = useQueryClient();
+  const { me } = useAuth();
 
-  const { register, handleSubmit, setValue, watch } = useForm<FormData>({
-    resolver: zodResolver(schema),
-    defaultValues: {
-      categoryIds: [],
-      propertyType: null,
-      area: undefined,
-      budgetEstimated: undefined,
-      cityId: "",
+  // 1) справочники
+  const { data: allCities = [] } = useQuery<City[]>({
+    queryKey: ["cities"],
+    queryFn: () => fetchCities({ take: 200, sortBy: "nameRu" }),
+    staleTime: 5 * 60_000,
+  });
+
+  const { data: allServices = [] } = useQuery<Service[]>({
+    queryKey: ["services"],
+    queryFn: () => fetchServices({ active: true }),
+    staleTime: 5 * 60_000,
+  });
+
+  // 2) форма
+  const [form, setForm] = useState<NewForm>({
+    title: "",
+    description: "",
+    cityId: "",
+    propertyType: undefined,
+    area: "",
+    budgetEstimated: "",
+  });
+
+  // префилл города из профиля пользователя
+  useEffect(() => {
+    if (!me) return;
+    if (form.cityId) return;
+    const id = (me as any).cityId as string | undefined;
+    if (id) setForm((f) => ({ ...f, cityId: String(id) }));
+  }, [me]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 3) выбор услуг: serviceId -> categoryIds[]
+  const [selectedServiceCategories, setSelectedServiceCategories] = useState<
+    Record<string, string[]>
+  >({});
+
+  const handleServiceCategoryChange = (serviceId: string, categoryIds: string[]) => {
+    setSelectedServiceCategories((prev) => ({ ...prev, [serviceId]: categoryIds }));
+  };
+
+  // плоский массив всех категорий (для обратной совместимости бекенда)
+  const allSelectedCategoryIds = useMemo(() => {
+    const ids: string[] = [];
+    Object.values(selectedServiceCategories).forEach((cats) => ids.push(...cats));
+    return ids;
+  }, [selectedServiceCategories]);
+
+  // утилита
+  const toNum = (v?: string): number | undefined =>
+    v && v.trim() !== "" ? Number(v) : undefined;
+
+  // 4) сабмит
+  const createMut = useMutation({
+    mutationFn: async () => {
+      if (!me?.id) throw new Error("Нет авторизации: неизвестен клиент");
+
+      const servicesPayload = mapToProjectServices(selectedServiceCategories);
+
+      if (!form.title.trim()) throw new Error("Укажите название проекта");
+      if (!form.description.trim()) throw new Error("Добавьте описание");
+      if (!form.cityId) throw new Error("Выберите город");
+      if (allSelectedCategoryIds.length === 0 && servicesPayload.length === 0) {
+        throw new Error("Выберите хотя бы одну категорию в любой услуге");
+      }
+
+      // важно: отправляем И categoryIds, И services
+      return createProject({
+        title: form.title.trim(),
+        description: form.description.trim(),
+        cityId: form.cityId,
+        clientId: String(me.id),
+        categoryIds: allSelectedCategoryIds,
+        services: servicesPayload,
+        propertyType: form.propertyType || undefined,
+        area: toNum(form.area),
+        budgetEstimated: toNum(form.budgetEstimated),
+      });
+    },
+    onSuccess: async (project) => {
+      toast.success("Проект создан");
+      await qc.invalidateQueries({ queryKey: ["projects", "mine"] });
+      router.push(`/projects/${project.id}`);
+    },
+    onError: (e: any) => {
+      const msg = e?.response?.data?.message || e?.message || "Не удалось создать проект";
+      toast.error(msg);
     },
   });
 
-  useEffect(() => {
-    fetchCategories().then(setCats).catch(() => setCats([]));
-    fetchCities().then(setCities).catch(() => setCities([]));
-  }, []);
-
-  useEffect(() => {
-    if (!loading && !me) router.replace("/login");
-  }, [loading, me, router]);
-
-  useEffect(() => () => picked.forEach((p) => URL.revokeObjectURL(p.url)), [picked]);
-
-  const selected = watch("categoryIds") || [];
-  const toggleCat = (id: string) => {
-    const s = new Set(selected);
-    s.has(id) ? s.delete(id) : s.add(id);
-    setValue("categoryIds", Array.from(s));
-  };
-
-  const onInvalid = (errs: FieldErrors<FormData>) => {
-    const first = Object.values(errs)[0];
-    const msg =
-      (Array.isArray(first) ? (first[0] as any)?.message : (first as any)?.message) ||
-      "Проверьте обязательные поля";
-    toast.error(msg);
-  };
-
-  const onFiles = (files: FileList | null) => {
-    if (!files || !files.length) return;
-    const toAdd: PickedFile[] = [];
-    for (const f of Array.from(files)) {
-      if (!ACCEPTED.includes(f.type as typeof ACCEPTED[number])) {
-        toast.error(`Неподдерживаемый формат: ${f.name}`);
-        continue;
-      }
-      if (f.size > MAX_IMAGE_SIZE_MB * 1024 * 1024) {
-        toast.error(`Слишком большой файл (> ${MAX_IMAGE_SIZE_MB}MB): ${f.name}`);
-        continue;
-      }
-      toAdd.push({ file: f, url: URL.createObjectURL(f), progress: 0 });
-    }
-    setPicked((prev) => {
-      const total = prev.length + toAdd.length;
-      if (total > MAX_FILES) {
-        toast.error(`Максимум ${MAX_FILES} фото. Лишние не добавлены.`);
-        return [...prev, ...toAdd].slice(0, MAX_FILES);
-      }
-      return [...prev, ...toAdd];
-    });
-  };
-
-  const removeFile = (idx: number) => {
-    setPicked((prev) => {
-      const cp = [...prev];
-      URL.revokeObjectURL(cp[idx].url);
-      cp.splice(idx, 1);
-      return cp;
-    });
-  };
-
-  const hasImages = useMemo(() => picked.length > 0, [picked.length]);
-
-  const createProjectThenUpload = async (data: FormData) => {
-    if (!me) {
-      toast.error("Войдите, чтобы создавать проекты");
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const looksLikeId = /^[A-Za-z0-9_-]{6,}$/.test(data.cityId);
-      if (!looksLikeId) {
-        toast.error("cityId должен быть валидным ID города");
-        setSubmitting(false);
-        return;
-      }
-
-      const project: Project = await createProject({
-        title: data.title,
-        description: data.description,
-        cityId: data.cityId,
-        clientId: me.id,
-        categoryIds: data.categoryIds,
-        propertyType: (data.propertyType ?? undefined) as any,
-        area: data.area ?? undefined,
-        budgetEstimated: data.budgetEstimated ?? undefined,
-      });
-
-      let firstAttachmentId: string | null = null;
-      for (let i = 0; i < picked.length; i++) {
-        const pf = picked[i];
-        try {
-          const attachment = await uploadProjectAttachment(project.id, pf.file, i + 1);
-          if (i === 0) firstAttachmentId = attachment.id;
-          setPicked((prev) => {
-            const cp = [...prev];
-            cp[i] = { ...cp[i], progress: 100, error: undefined };
-            return cp;
-          });
-        } catch (e: any) {
-          const msg = e?.response?.data?.message ?? "Не удалось загрузить файл";
-          setPicked((prev) => {
-            const cp = [...prev];
-            cp[i] = { ...cp[i], error: msg };
-            return cp;
-          });
-          toast.error(`${pf.file.name}: ${msg}`);
-        }
-      }
-
-      if (firstAttachmentId) {
-        try { await setProjectCover(project.id, firstAttachmentId); } catch {}
-      }
-
-      toast.success("Проект создан");
-      router.replace(`/projects/${project.id}`);
-    } catch (e: any) {
-      const msg =
-        e?.response?.data?.message ||
-        e?.response?.data?.error ||
-        e?.message ||
-        "Ошибка создания проекта";
-      toast.error(msg);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  if (loading) return null;
-
   return (
-    <main className="mx-auto max-w-2xl p-6 space-y-5">
-      <h1 className="text-2xl font-semibold">Новый проект</h1>
+    <main className="mx-auto max-w-4xl p-6 space-y-8">
+      <header className="flex items-center justify-between">
+        <h1 className="text-2xl font-semibold">Новый проект</h1>
+        <Button variant="secondary" onClick={() => router.back()}>
+          Назад
+        </Button>
+      </header>
 
-      <form onSubmit={handleSubmit(createProjectThenUpload, onInvalid)} className="space-y-4">
-        <Input placeholder="Заголовок" {...register("title")} />
-        <Textarea rows={5} placeholder="Опишите задачи и ожидания" {...register("description")} />
+      {/* Основные поля */}
+      <section className="rounded-2xl border bg-white p-5 space-y-3">
+        <label className="block">
+          <div className="text-sm text-neutral-600 mb-1">Название проекта</div>
+          <Input
+            placeholder="Например, Ремонт кухни"
+            value={form.title}
+            onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+          />
+        </label>
 
-        {/* Город (cityId) */}
-        <section className="rounded-xl border p-4 bg-white">
-          <label className="mb-1 block text-sm text-neutral-600">Город</label>
-          <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
-            <select
-              className="h-10 rounded-md border px-3"
-              onChange={(e) => setValue("cityId", e.target.value)}
-              defaultValue=""
-            >
-              <option value="" disabled>Выберите город...</option>
-              {cities.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.nameRu || c.nameEn || c.slug || c.id}
-                </option>
-              ))}
-            </select>
-            {/* Отладочный/ручной ввод ID */}
-            {/* <Input placeholder="или введите cityId" {...register("cityId")} /> */}
-          </div>
-          <p className="text-xs text-neutral-500 mt-2">В выпадающем списке — справочник городов. При необходимости можно ввести ID вручную.</p>
-        </section>
+        <label className="block">
+          <div className="text-sm text-neutral-600 mb-1">Город</div>
+          <select
+            className="h-10 w-full rounded-xl border bg-white px-3 text-sm"
+            value={form.cityId}
+            onChange={(e) => setForm((f) => ({ ...f, cityId: e.target.value }))}
+          >
+            <option value="">Выберите город</option>
+            {allCities.map((c) => (
+              <option key={c.id} value={String(c.id)}>
+                {c.nameRu || c.nameEn || c.slug || c.id}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="block">
+          <div className="text-sm text-neutral-600 mb-1">Описание</div>
+          <Textarea
+            rows={6}
+            placeholder="Опишите задачи и пожелания…"
+            value={form.description}
+            onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+          />
+        </label>
 
         {/* Тип / Площадь / Бюджет */}
         <div className="grid gap-3 sm:grid-cols-3">
-          <div className="sm:col-span-1">
-            <label className="mb-1 block text-sm text-neutral-600">Тип помещения</label>
-            <select className="w-full h-10 rounded-md border px-3" {...register("propertyType")} defaultValue="">
-              <option value="">— не указано —</option>
+          <label className="block">
+            <div className="text-sm text-neutral-600 mb-1">Тип помещения</div>
+            <select
+              className="h-10 w-full rounded-xl border bg-white px-3 text-sm"
+              value={form.propertyType ?? ""}
+              onChange={(e) =>
+                setForm((f) => ({
+                  ...f,
+                  propertyType: (e.target.value || undefined) as NewForm["propertyType"],
+                }))
+              }
+            >
+              <option value="">Не указано</option>
               {PROPERTY_TYPES.map((t) => (
-                <option key={t.value} value={t.value}>{t.label}</option>
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
               ))}
             </select>
-          </div>
-          <div className="sm:col-span-1">
-            <label className="mb-1 block text-sm text-neutral-600">Площадь, м²</label>
-            <Input type="number" inputMode="decimal" placeholder="Напр. 50" {...register("area", { valueAsNumber: true })} />
-          </div>
-          <div className="sm:col-span-1">
-            <label className="mb-1 block text-sm text-neutral-600">Бюджет, ₸</label>
-            <Input type="number" inputMode="numeric" placeholder="Напр. 1000000" {...register("budgetEstimated", { valueAsNumber: true })} />
-          </div>
+          </label>
+
+          <label className="block">
+            <div className="text-sm text-neutral-600 mb-1">Площадь, м²</div>
+            <Input
+              type="number"
+              inputMode="decimal"
+              placeholder="Напр. 45"
+              value={form.area ?? ""}
+              onChange={(e) => setForm((f) => ({ ...f, area: e.target.value }))}
+            />
+          </label>
+
+          <label className="block">
+            <div className="text-sm text-neutral-600 mb-1">Бюджет, ₸</div>
+            <Input
+              type="number"
+              inputMode="numeric"
+              placeholder="Напр. 900000"
+              value={form.budgetEstimated ?? ""}
+              onChange={(e) => setForm((f) => ({ ...f, budgetEstimated: e.target.value }))}
+            />
+          </label>
         </div>
+      </section>
 
-        {/* Категории */}
-        <section className="rounded-xl border p-4 bg-white">
-          <h2 className="font-medium mb-2">Категории</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {cats.map((c) => {
-              const isSel = (watch("categoryIds") || []).includes(c.id);
-              const label = c.name ?? (c as any).title ?? (c as any).nameRu ?? (c as any).slug ?? c.id;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => {
-                    const cur = new Set(watch("categoryIds") || []);
-                    cur.has(c.id) ? cur.delete(c.id) : cur.add(c.id);
-                    setValue("categoryIds", Array.from(cur));
-                  }}
-                  className={`px-3 py-2 rounded-xl border transition ${isSel ? "bg-black text-white" : "bg-white"}`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-          {!watch("categoryIds")?.length && (
-            <p className="text-xs text-neutral-500 mt-2">Выберите хотя бы одну категорию</p>
-          )}
-        </section>
+      {/* Услуги и категории */}
+      <section className="rounded-2xl border bg-white p-5 space-y-3">
+        <h2 className="font-medium">Услуги и категории</h2>
+        <p className="text-sm text-neutral-500 mb-3">
+          Выберите услуги и конкретные категории, которые нужны в проекте
+        </p>
 
-        {/* Файлы */}
-        <section className="border rounded-xl p-4 bg-white">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h2 className="font-medium">Фото/референсы</h2>
-              <p className="text-sm text-neutral-500">Поддержка: JPG/PNG/WebP/AVIF. До {MAX_FILES} фото, по {MAX_IMAGE_SIZE_MB} MB каждое.</p>
-            </div>
-            <label className="inline-flex items-center px-3 h-10 rounded-md border cursor-pointer">
-              <input type="file" accept={ACCEPTED.join(",")} multiple className="hidden" onChange={(e) => onFiles(e.target.files)} />
-              Выбрать файлы
-            </label>
-          </div>
+        <ServiceCategoryPicker
+          services={allServices}
+          selectedServiceCategories={selectedServiceCategories}
+          onChange={handleServiceCategoryChange}
+        />
 
-          {picked.length > 0 && (
-            <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {picked.map((p, idx) => (
-                <figure key={idx} className="relative">
-                  <img src={p.url} alt={p.file.name} className="h-28 w-full object-cover rounded-lg border" />
-                  <Button type="button" variant="secondary" onClick={() => removeFile(idx)} className="absolute top-1 right-1 h-6 px-2 text-xs">✕</Button>
-                  {p.progress > 0 && p.progress < 100 && (
-                    <div className="absolute bottom-0 left-0 right-0 h-1 bg-neutral-200 rounded-b-lg overflow-hidden">
-                      <div className="h-full bg-black" style={{ width: `${p.progress}%` }} />
-                    </div>
-                  )}
-                  {p.error && <figcaption className="text-xs text-red-600 mt-1">{p.error}</figcaption>}
-                </figure>
-              ))}
-            </div>
-          )}
+        {allSelectedCategoryIds.length === 0 && (
+          <p className="text-xs text-red-600 mt-2">Выберите хотя бы одну категорию</p>
+        )}
+      </section>
 
-          {!hasImages && (
-            <div className="mt-3 text-sm text-neutral-500">
-              Фото можно добавить позже, но лучше сразу — это ускорит ответы от исполнителей.
-            </div>
-          )}
-        </section>
-
-        <Button disabled={submitting || !me} className="w-full">
-          {submitting ? "Создаём…" : "Создать проект"}
+      <div className="flex justify-end gap-3">
+        <Button variant="outline" onClick={() => router.back()}>
+          Отмена
         </Button>
-      </form>
+        <Button onClick={() => createMut.mutate()} disabled={createMut.isPending}>
+          {createMut.isPending ? "Создаём…" : "Создать проект"}
+        </Button>
+      </div>
     </main>
   );
 }

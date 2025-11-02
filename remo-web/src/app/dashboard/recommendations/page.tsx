@@ -7,24 +7,67 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ContactClientButton } from "@/components/chat/ContactClientButton";
 import { useProjectActivity } from "@/stores/projectActivity";
-import { fetchRecommendedProjectsForMe, type RecProject } from "@/lib/recommendations";
+import {
+  fetchRecommendedProjectsByContractor,
+  type RecProject,
+} from "@/lib/recommendations";
 import { useAuth } from "@/stores/auth";
 import { ProjectCard } from "@/components/ProjectCard";
+import { getMyContractor, type ContractorProfile } from "@/lib/contractor";
 
 export default function RecommendationsPage() {
   const { me } = useAuth();
   const isContractor = me?.role === "CONTRACTOR";
-  const [city, setCity] = useState<string>("");
-  const { isContacted } = useProjectActivity();
 
-  const query = useQuery({
-    queryKey: ["rec", "me", "projects", city || null, 20],
-    queryFn: () => fetchRecommendedProjectsForMe({ city: city || undefined, take: 20 }),
+  // Фильтр по ID города (клиентская фильтрация после запроса)
+  const [cityId, setCityId] = useState<string>("");
+
+  // Нужен ИМЕННО contractorId, а не me.id
+  const contractorQ = useQuery<ContractorProfile>({
+    queryKey: ["contractor", "me"],
+    queryFn: getMyContractor,
     enabled: Boolean(isContractor),
+    staleTime: 60_000,
   });
 
-  const all: RecProject[] = query.data?.items ?? [];
+  const contractorId = contractorQ.data?.id; // Вот то, что нужно для роута
+
+  const { isContacted } = useProjectActivity();
+
+  const recQ = useQuery({
+    queryKey: ["rec", "projects", "by-contractor", contractorId, cityId || null, 20],
+    enabled: Boolean(isContractor && contractorId),
+    queryFn: () =>
+      fetchRecommendedProjectsByContractor(String(contractorId!), {
+        take: 20,
+        // cityId идёт только в клиентскую фильтрацию внутри fetch* (бек его не принимает)
+        cityId: cityId || undefined,
+      }),
+    staleTime: 60_000,
+  });
+
+  const all: RecProject[] = recQ.data?.items ?? [];
   const items = all.filter((p) => !isContacted(p.id));
+
+  if (!isContractor) {
+    return (
+      <div className="p-6 text-sm text-neutral-600">
+        Рекомендации проектов доступны только для роли «Подрядчик».
+      </div>
+    );
+  }
+
+  if (contractorQ.isLoading) {
+    return <div className="p-6 text-neutral-500">Загрузка профиля исполнителя…</div>;
+  }
+
+  if (!contractorId) {
+    return (
+      <div className="p-6 text-sm text-red-600">
+        Не найден профиль исполнителя. Создайте/заполните профиль, чтобы получать рекомендации.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -32,25 +75,23 @@ export default function RecommendationsPage() {
         <h1 className="text-2xl font-semibold">Рекомендованные проекты</h1>
         <div className="flex items-center gap-2">
           <Input
-            placeholder="Город…"
-            value={city}
-            onChange={(e) => setCity(e.target.value)}
-            className="h-10 w-48"
+            placeholder="ID города…"
+            value={cityId}
+            onChange={(e) => setCityId(e.target.value)}
+            className="h-10 w-56"
           />
-          <Button variant="secondary" onClick={() => query.refetch()}>
+          <Button variant="secondary" onClick={() => recQ.refetch()}>
             Обновить
           </Button>
         </div>
       </header>
 
-      {query.isLoading && (
+      {recQ.isLoading && (
         <div className="text-center py-12 text-neutral-500">Загрузка…</div>
       )}
 
-      {!query.isLoading && items.length === 0 && (
-        <div className="text-center py-12 text-neutral-600">
-          Пока нет рекомендаций
-        </div>
+      {!recQ.isLoading && items.length === 0 && (
+        <div className="text-center py-12 text-neutral-600">Пока нет рекомендаций</div>
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -60,17 +101,11 @@ export default function RecommendationsPage() {
             id={p.id}
             title={p.title || `Проект #${p.id}`}
             description={p.description}
-            city={p.city}
+            city={p.city}      // отображаем имя города
             budget={p.budget}
             categories={p.categories}
             photos={p.photos}
-            actions={
-              isContractor ? (
-                <>
-                  <ContactClientButton projectId={p.id} />
-                </>
-              ) : undefined
-            }
+            actions={<ContactClientButton projectId={p.id} />}
           />
         ))}
       </div>

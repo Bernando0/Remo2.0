@@ -14,12 +14,13 @@ import {
   type Project,
   type ProjectAttachment,
 } from "@/lib/projects";
-import { fetchCategories, type Category } from "@/lib/categories";
+import { fetchServices, mapToProjectServices, type Service } from "@/lib/services";
 import { fetchCities, type City } from "@/lib/cities";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import ServiceCategoryPicker from "@/components/ServiceCategoryPicker";
 
 const ACCEPTED = ["image/jpeg", "image/png", "image/webp", "image/avif"];
 const MAX_IMAGE_MB = 20;
@@ -47,9 +48,10 @@ export default function ProjectEditPage() {
     queryFn: () => getProject(id),
   });
 
-  const { data: allCats = [] } = useQuery<Category[]>({
-    queryKey: ["categories"],
-    queryFn: fetchCategories,
+  const { data: allServices = [] } = useQuery<Service[]>({
+    queryKey: ["services"],
+    queryFn: () => fetchServices(),
+    staleTime: 5 * 60_000,
   });
 
   const { data: allCities = [] } = useQuery<City[]>({
@@ -72,20 +74,15 @@ export default function ProjectEditPage() {
   const [area, setArea] = useState<string>("");
   const [budgetEstimated, setBudgetEstimated] = useState<string>("");
 
-  const initialCatIds = useMemo(
-    () =>
-      (project as any)?.categoryIds ??
-      (project as any)?.categories?.map((c: any) => String(c.id)) ??
-      [],
-    [project]
-  );
-  const [categoryIds, setCategoryIds] = useState<string[]>([]);
+  // Услуги и категории: serviceId -> categoryIds[]
+  const [selectedServiceCategories, setSelectedServiceCategories] = useState<Record<string, string[]>>({});
+
+  // Инициализация данных проекта
   useEffect(() => {
-    if (project) {
+    if (project && allServices.length > 0) {
       setTitle(project.title ?? "");
       setCityId(((project as any)?.cityId ?? "") as string);
       setDescription(project.description ?? "");
-      setCategoryIds(initialCatIds);
       setPropertyType((project as any)?.propertyType ?? undefined);
       setArea((project as any)?.area != null ? String((project as any).area) : "");
       setBudgetEstimated(
@@ -93,15 +90,45 @@ export default function ProjectEditPage() {
           ? String((project as any).budgetEstimated)
           : ""
       );
-    }
-  }, [project]); // eslint-disable-line
 
-  const toggleCat = (id: string) =>
-    setCategoryIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+      // Преобразуем categoryIds проекта в структуру serviceId -> categoryIds[]
+      const projectCategoryIds = (project as any)?.categoryIds || [];
+      const newSelection: Record<string, string[]> = {};
+
+      allServices.forEach((service) => {
+        const serviceCats = (service.categories || []).filter((cat) =>
+          projectCategoryIds.includes(cat.id)
+        ).map((cat) => cat.id);
+
+        if (serviceCats.length > 0) {
+          newSelection[service.id] = serviceCats;
+        }
+      });
+
+      setSelectedServiceCategories(newSelection);
+    }
+  }, [project, allServices]);
+
+  const handleServiceCategoryChange = (serviceId: string, categoryIds: string[]) => {
+    setSelectedServiceCategories((prev) => ({
+      ...prev,
+      [serviceId]: categoryIds,
+    }));
+  };
+
+  // Собираем все выбранные categoryIds
+  const allSelectedCategoryIds = useMemo(() => {
+    const ids: string[] = [];
+    Object.values(selectedServiceCategories).forEach((cats) => {
+      ids.push(...cats);
+    });
+    return ids;
+  }, [selectedServiceCategories]);
 
   // файлы и обложка
   const [newFiles, setNewFiles] = useState<NewFile[]>([]);
   useEffect(() => () => newFiles.forEach((n) => URL.revokeObjectURL(n.url)), [newFiles]);
+  
   const onPick = (files: FileList | null) => {
     if (!files?.length) return;
     const start = newFiles.length;
@@ -138,11 +165,15 @@ export default function ProjectEditPage() {
       const nextCityId = cityId.trim();
       const looksLikeId = !nextCityId || /^[A-Za-z0-9_-]{6,}$/.test(nextCityId);
 
+      // Преобразуем выбранные услуги/категории в формат API
+      const servicesPayload = mapToProjectServices(selectedServiceCategories);
+
       await updateProject(id, {
         title: title?.trim() || undefined,
         description: description?.trim() || undefined,
         cityId: looksLikeId && nextCityId !== originalCityId ? nextCityId : undefined,
-        categoryIds: categoryIds.length ? categoryIds : undefined,
+        categoryIds: allSelectedCategoryIds.length ? allSelectedCategoryIds : undefined,
+        services: servicesPayload.length ? servicesPayload : undefined,
         propertyType: propertyType || undefined,
         area: toNum(area),
         budgetEstimated: toNum(budgetEstimated),
@@ -194,33 +225,27 @@ export default function ProjectEditPage() {
         <Input placeholder="Название проекта" value={title} onChange={(e) => setTitle(e.target.value)} />
 
         {/* cityId */}
-        <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
-          <div>
-            <label className="mb-1 block text-sm text-neutral-600">Город</label>
-            <select
-              className="h-10 rounded-md border px-3 w-full"
-              value={cityId || ""}
-              onChange={(e) => setCityId(e.target.value)}
-            >
-              <option value="">— не менять —</option>
-              {allCities.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.nameRu || c.nameEn || c.slug || c.id}
-                </option>
-              ))}
-            </select>
-          </div>
-          {/* <div>
-            <label className="mb-1 block text-sm text-neutral-600">или ID</label>
-            <Input placeholder="cityId" value={cityId} onChange={(e) => setCityId(e.target.value)} />
-          </div> */}
+        <div>
+          <label className="mb-1 block text-sm text-neutral-600">Город</label>
+          <select
+            className="h-10 rounded-md border px-3 w-full"
+            value={cityId || ""}
+            onChange={(e) => setCityId(e.target.value)}
+          >
+            <option value="">— не менять —</option>
+            {allCities.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.nameRu || c.nameEn || c.slug || c.id}
+              </option>
+            ))}
+          </select>
         </div>
 
         <Textarea rows={6} placeholder="Описание" value={description} onChange={(e) => setDescription(e.target.value)} />
 
         {/* Тип / Площадь / Бюджет */}
         <div className="grid gap-3 sm:grid-cols-3">
-          <div className="sm:col-span-1">
+          <div>
             <label className="mb-1 block text-sm text-neutral-600">Тип помещения</label>
             <select
               className="w-full h-10 rounded-md border px-3"
@@ -233,40 +258,35 @@ export default function ProjectEditPage() {
               ))}
             </select>
           </div>
-          <div className="sm:col-span-1">
+          <div>
             <label className="mb-1 block text-sm text-neutral-600">Площадь, м²</label>
             <Input type="number" inputMode="decimal" placeholder="Напр. 45" value={area} onChange={(e) => setArea(e.target.value)} />
           </div>
-          <div className="sm:col-span-1">
+          <div>
             <label className="mb-1 block text-sm text-neutral-600">Бюджет, ₸</label>
             <Input type="number" inputMode="numeric" placeholder="Напр. 900000" value={budgetEstimated} onChange={(e) => setBudgetEstimated(e.target.value)} />
           </div>
         </div>
       </section>
 
-      {/* Категории */}
+      {/* Услуги и категории */}
       <section className="rounded-2xl border bg-white p-5 space-y-3">
-        <h2 className="font-medium">Категории</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-          {allCats.map((c) => {
-            const label = c.name ?? (c as any).title ?? (c as any).nameRu ?? (c as any).slug ?? c.id;
-            const active = categoryIds.includes(c.id);
-            return (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => toggleCat(c.id)}
-                className={`px-3 py-2 rounded-xl border ${active ? "bg-black text-white" : "bg-white"}`}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
+        <h2 className="font-medium">Услуги и категории</h2>
+        <p className="text-sm text-neutral-500 mb-3">
+          Выберите нужные услуги и категории для проекта
+        </p>
+        <ServiceCategoryPicker
+          services={allServices}
+          selectedServiceCategories={selectedServiceCategories}
+          onChange={handleServiceCategoryChange}
+        />
+        {allSelectedCategoryIds.length === 0 && (
+          <p className="text-xs text-red-600 mt-2">Выберите хотя бы одну категорию</p>
+        )}
       </section>
 
       {/* Фото/галерея */}
-      <section className="rounded-2xl border bg-white p-5 space-y-4" id="gallery">
+      <section className="rounded-2xl border bg-white p-5 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <h2 className="font-medium">Фотографии</h2>
           <label className="inline-flex items-center px-3 h-10 rounded-md border cursor-pointer">

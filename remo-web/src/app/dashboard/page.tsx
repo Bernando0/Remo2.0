@@ -4,11 +4,28 @@ import Link from "next/link";
 import Image from "next/image";
 import { useQuery } from "@tanstack/react-query";
 import { getMe } from "@/lib/me";
-import { fetchRecommendedProjectsForMe } from "@/lib/recommendations";
+import { fetchRecommendedProjectsByContractor } from "@/lib/recommendations";
+import {
+  Hammer, Zap, ShowerHead, Ruler, DoorOpen, Sofa, Construction, Palette,
+} from "lucide-react";
+import { listMyProjects, listProjectAttachments } from "@/lib/projects";
+import ContractorCard from "@/components/contractor/ContractorCard";
+import { searchContractors } from "@/lib/contractors";
 
 // формат "до 900 000 ₸"
 const fmtKZT = (n?: number | null) =>
   typeof n === "number" ? `${n.toLocaleString("ru-KZ")} ₸` : "—";
+
+// если аватар/фото приходит относительным путём — склеиваем
+const makeUrl = (u?: string | null) =>
+  !u
+    ? ""
+    : /^https?:\/\//i.test(u)
+    ? u
+    : `${
+        process.env.NEXT_PUBLIC_FILES_BASE_URL ||
+        `http://${process.env.NEXT_PUBLIC_API_HOST ?? "185.47.167.143"}:${process.env.NEXT_PUBLIC_API_PORT ?? "3005"}`
+      }${u.startsWith("/") ? "" : "/"}${u}`;
 
 // ───────────────────────────────────────────────
 // Родитель: только me-запрос и роутинг по ролям
@@ -30,41 +47,295 @@ export default function DashboardHome() {
 }
 
 // ───────────────────────────────────────────────
-// Клиент (как было)
+// Клиент
 // ───────────────────────────────────────────────
 function ClientHome() {
+  // Берём до двух последних проектов пользователя
+  const { data: myProjects = [], isLoading: projLoading } = useQuery({
+    queryKey: ["my-projects", { take: 2 }],
+    queryFn: () => listMyProjects({ take: 2 }),
+    staleTime: 60_000,
+  });
+
+  const { data: contractors = [], isLoading: contractorsLoading } = useQuery({
+    queryKey: ["home-contractors"],
+    queryFn: () => searchContractors({ take: 4 }),
+    staleTime: 60_000,
+  });
+
+  const services = [
+    { icon: Hammer, label: "Отделочные работы" },
+    { icon: Zap, label: "Электрика" },
+    { icon: ShowerHead, label: "Сантехника" },
+    { icon: Ruler, label: "Полы и плитка" },
+    { icon: DoorOpen, label: "Двери и окна" },
+    { icon: Sofa, label: "Мебель и сборка" },
+    { icon: Construction, label: "Строительные работы" },
+    { icon: Palette, label: "Дизайн и визуализация" },
+  ];
+
+  const faqs = [
+    {
+      q: "Что такое Remo Pro?",
+      a: "Платформа для поиска исполнителей и организации ремонта. Создайте проект — и получите отклики от проверенных специалистов.",
+    },
+    {
+      q: "Как найти подрядчика?",
+      a: "Выберите категории или введите запрос в поиске. Можно также создать проект — исполнители сами предложат свои услуги.",
+    },
+    {
+      q: "Сколько это стоит?",
+      a: "Для клиентов Remo бесплатен. Вы оплачиваете только работу исполнителя напрямую.",
+    },
+    {
+      q: "Как выбрать исполнителя?",
+      a: "Смотрите рейтинг, отзывы, опыт и примеры работ. Можно добавить нескольких кандидатов в проект и сравнить предложения.",
+    },
+    {
+      q: "Как оставить отзыв?",
+      a: "После завершения проекта откройте карточку и оставьте отзыв. Это помогает другим пользователям выбрать надёжного специалиста.",
+    },
+    {
+      q: "Можно ли работать с несколькими подрядчиками?",
+      a: "Да. Вы можете приглашать нескольких исполнителей, обсуждать условия и выбрать лучшего.",
+    },
+    {
+      q: "Как начать чат с исполнителем?",
+      a: "Перейдите в проект, нажмите «Написать» рядом с исполнителем. Общение и передача файлов происходят в Remo Pro.",
+    },
+    {
+      q: "Безопасно ли использовать Remo?",
+      a: "Да, все пользователи проходят базовую проверку. Ваши персональные данные и платежные реквизиты надёжно защищены.",
+    },
+  ];
+
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">Мой кабинет</h1>
-      <div className="grid sm:grid-cols-2 gap-4">
-        <div className="rounded-2xl border bg-white p-4">
-          <div className="font-medium mb-1">Быстрые действия</div>
-          <div className="text-sm text-neutral-600 mb-3">
-            Создайте проект и получите отклики от исполнителей.
-          </div>
-          <Link href="/projects/new" className="inline-flex items-center px-4 h-10 rounded-lg bg-black text-white">
-            Создать проект
+      {/* Мои проекты */}
+      <section className="rounded-2xl border bg-white p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-[28px] font-extrabold leading-tight">
+            Мои проекты {projLoading}
+          </h2>
+          <Link href="/dashboard/projects" className="rounded-full border px-3 py-1 text-sm hover:bg-neutral-50">
+            Подробнее
           </Link>
         </div>
-        <div className="rounded-2xl border bg-white p-4">
-          <div className="font-medium mb-1">Мои проекты</div>
-          <div className="text-sm text-neutral-600 mb-3">
-            Управляйте проектами, редактируйте, добавляйте фото.
+
+        {projLoading ? (
+          <div className="text-sm text-neutral-600">Загрузка…</div>
+        ) : myProjects.length === 0 ? (
+          <div className="rounded-xl border border-dashed p-4 text-sm text-neutral-600">
+            У вас пока нет проектов.{" "}
+            <Link className="underline" href="/projects/new">Создать проект</Link>
           </div>
-          <Link href="/dashboard/projects" className="underline">Перейти в «Мои проекты»</Link>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {myProjects.slice(0, 2).map((p) => (
+              <MiniProjectCard key={p.id} p={p as any} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Услуги */}
+      <section className="rounded-2xl border bg-white p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-[28px] font-extrabold leading-tight">Услуги</h2>
         </div>
-      </div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
+          {services.map((s) => (
+            <ServiceCard key={s.label} icon={s.icon} label={s.label} />
+          ))}
+        </div>
+      </section>
+
+      {/* Рекомендуемые исполнители */}
+      <section className="rounded-2xl border bg-white p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-[28px] font-extrabold leading-tight">Рекомендуемые исполнители</h2>
+          <Link href="/contractors" className="rounded-full border px-3 py-1 text-sm hover:bg-neutral-50">
+            Больше
+          </Link>
+        </div>
+
+        {contractorsLoading ? (
+          <div className="text-sm text-neutral-600">Загрузка…</div>
+        ) : contractors.length === 0 ? (
+          <div className="text-sm text-neutral-600">Пока нет исполнителей.</div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            {contractors.slice(0, 4).map((c) => (
+              <ContractorCard key={c.id} c={c} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* FAQ */}
+      <section className="rounded-2xl border bg-white p-4">
+        <h2 className="mb-3 text-[28px] font-extrabold leading-tight">FAQ</h2>
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+          {faqs.map((f, i) => (
+            <FAQCard key={i} q={f.q} a={f.a} />
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/* ───────────────── helper components ───────────────── */
+
+function MiniProjectCard({ p }: { p: any /* Project */ }) {
+  // 1) Подгружаем реальные вложения проекта (до 3 фото)
+  const { data: atts = [] } = useQuery({
+    queryKey: ["project", p.id, "attachments", "mini"],
+    queryFn: () => listProjectAttachments(p.id),
+    staleTime: 60_000,
+  });
+
+  const photoUrls: string[] =
+    atts.length
+      ? atts
+          .slice(0, 3)
+          .map((a: any) => a?.url)
+          .filter(Boolean)
+      : ((p?.photos as string[] | undefined) ??
+         (p?.attachments?.map((a: any) => a?.url).filter(Boolean) ?? []))
+          .slice(0, 3);
+
+  // 2) Достаём услуги/категории из разных форматов проекта
+  //    — предпочтительно из services[].selectedCategories[].category.name
+  const chips: string[] = [];
+
+  if (Array.isArray(p?.services) && p.services.length) {
+    for (const svc of p.services) {
+      const svcName =
+        svc?.service?.name ||
+        svc?.service?.title ||
+        svc?.service?.nameRu ||
+        null;
+
+      if (svcName) chips.push(svcName);
+
+      if (Array.isArray(svc?.selectedCategories)) {
+        for (const sc of svc.selectedCategories) {
+          const catName =
+            sc?.category?.name ||
+            sc?.category?.title ||
+            sc?.category?.nameRu ||
+            null;
+          if (catName) chips.push(catName);
+        }
+      }
+
+      if (Array.isArray(svc?.categories) && svc.categories.length) {
+        for (const c of svc.categories) {
+          const cname = c?.name || c?.title || c?.nameRu || null;
+          if (cname) chips.push(cname);
+        }
+      }
+    }
+  }
+
+  // фолбэк на корневые categories
+  if (chips.length === 0 && Array.isArray(p?.categories)) {
+    for (const c of p.categories) {
+      const cname = c?.name || c?.nameRu || c?.title || c?.slug || null;
+      if (cname) chips.push(cname);
+    }
+  }
+
+  // уберём дубликаты и обрежем до 6 чипсов для компактности
+  const uniqChips = Array.from(new Set(chips)).slice(0, 6);
+
+  return (
+    <article className="rounded-2xl border p-3">
+      <Link href={`/projects/${p.id}`}>
+        <h3 className="mb-1 text-sm font-semibold line-clamp-1">
+          {p.title || `Проект #${p.id}`}
+        </h3>
+
+        {p.description && (
+          <p className="mb-2 text-[13px] text-neutral-600 line-clamp-3">
+            {p.description}
+          </p>
+        )}
+
+        {/* Фото проекта */}
+        <div className="mb-2 flex gap-2">
+          {(photoUrls.length ? photoUrls : [null, null, null]).slice(0, 3).map((u, i) =>
+            u ? (
+              <div key={i} className="relative h-16 w-24 overflow-hidden rounded-md bg-neutral-100">
+                <Image
+                  src={makeUrl(u)}
+                  alt=""
+                  fill
+                  sizes="96px"
+                  className="object-cover"
+                />
+              </div>
+            ) : (
+              <div key={i} className="h-16 w-24 rounded-md bg-neutral-200" />
+            )
+          )}
+        </div>
+
+        {/* Услуги / категории */}
+        <div className="flex flex-wrap gap-1">
+          {uniqChips.slice(0, 5).map((c, i) => (
+            <span
+              key={`${c}-${i}`}
+              className="rounded-md bg-neutral-100 px-2 py-[2px] text-[11px]"
+            >
+              {c}
+            </span>
+          ))}
+          {uniqChips.length > 5 && (
+            <span className="rounded-md bg-neutral-100 px-2 py-[2px] text-[11px]">
+              +{uniqChips.length - 5}
+            </span>
+          )}
+        </div>
+      </Link>
+    </article>
+  );
+}
+
+function ServiceCard({ icon: Icon, label }: { icon: any; label: string }) {
+  return (
+    <Link
+      href={`/catalog?search=${encodeURIComponent(label)}`}
+      className="flex h-24 flex-col items-center justify-center gap-2 rounded-2xl border hover:bg-neutral-50"
+    >
+      <Icon className="h-6 w-6" aria-hidden />
+      <div className="text-center text-xs leading-tight">{label}</div>
+    </Link>
+  );
+}
+
+function FAQCard({ q, a }: { q: string; a: string }) {
+  return (
+    <div className="rounded-2xl border p-4">
+      <div className="mb-1 text-sm font-semibold">{q}</div>
+      <div className="text-sm text-neutral-600">{a}</div>
     </div>
   );
 }
 
 // ───────────────────────────────────────────────
-// Подрядчик: useQuery для рекомендаций ТУТ (топ уровня компонента)
+// Подрядчик
 // ───────────────────────────────────────────────
 function ContractorHome({ me }: { me: any }) {
   const { data: rec, isLoading: recLoading } = useQuery({
-    queryKey: ["rec-projects", { city: me?.city }],
-    queryFn: () => fetchRecommendedProjectsForMe({ city: me?.city ?? undefined, take: 8 }),
+    queryKey: ["rec-projects", { contractorId: me?.id, cityId: (me as any)?.cityId ?? null }],
+    queryFn: () =>
+      fetchRecommendedProjectsByContractor(String(me.id), {
+        take: 8,
+        // фильтруем по cityId на клиенте: сервер подбирает по услугам/категориям
+        cityId: (me as any)?.cityId || undefined,
+      }),
     staleTime: 60_000,
   });
 
@@ -113,32 +384,14 @@ function ContractorHome({ me }: { me: any }) {
               </Link>
             </div>
 
-            <div className="mt-3 inline-flex items-start gap-3 rounded-xl border bg-neutral-50 p-3">
-              <div className="h-16 w-16 overflow-hidden rounded-lg bg-neutral-200">
-                {me.avatarUrl ? (
-                  <Image src={makeUrl(me.avatarUrl)} alt="avatar" width={48} height={48} className="object-cover" />
-                ) : null}
-              </div>
+            <div className="mt-3 inline-flex items-start gap-3 rounded-2xl border bg-neutral-50 p-3">
+              <div className="h-16 w-16 overflow-hidden rounded-2xl bg-neutral-100" />
               <div className="min-w-0">
-                <div className="text-sm font-semibold uppercase">{me.name || "ВИКТОР"}</div>
+                <div className="text-sm font-semibold uppercase">{me.name}</div>
                 <div className="mt-1 flex flex-wrap gap-1">
                   <span className="rounded-md bg-neutral-100 px-2 py-[2px] text-[11px]">ОТДЕЛКА</span>
                   <span className="rounded-md bg-neutral-100 px-2 py-[2px] text-[11px]">САНТЕХНИКА</span>
                   <span className="rounded-md bg-neutral-100 px-2 py-[2px] text-[11px]">+5</span>
-                </div>
-                <div className="mt-2 flex flex-wrap items-center gap-4 text-[12px]">
-                  <span className="inline-flex items-center gap-1">
-                    <span className="rounded-md bg-yellow-100 px-1.5 py-[2px] font-semibold text-yellow-900">4.8</span>
-                    Рейтинг
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="rounded-md bg-neutral-100 px-1.5 py-[2px] font-semibold">{me.completedProjects ?? 12}</span>
-                    Завершённых проектов
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <span className="rounded-md bg-neutral-100 px-1.5 py-[2px] font-semibold">{me.reviewsCount ?? 27}</span>
-                    Отзывов
-                  </span>
                 </div>
               </div>
             </div>
@@ -222,15 +475,22 @@ function ContractorHome({ me }: { me: any }) {
                 <div className="mb-2 flex gap-2">
                   {(p.photos?.length ? p.photos : [null, null, null]).slice(0, 3).map((u, i) =>
                     u ? (
-                      <Image key={i} src={u} alt="" width={96} height={64} className="h-16 w-24 rounded-md object-cover" />
+                      <Image
+                        key={i}
+                        src={makeUrl(u)}
+                        alt=""
+                        width={96}
+                        height={64}
+                        className="h-16 w-24 rounded-md object-cover"
+                      />
                     ) : (
                       <div key={i} className="h-16 w-24 rounded-md bg-neutral-200" />
                     )
                   )}
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  {(p.categories ?? []).slice(0, 3).map((c) => (
-                    <span key={c} className="rounded-md bg-neutral-100 px-2 py-[2px] text-[11px]">{c}</span>
+                  {(p.categories ?? []).slice(0, 3).map((c, idx) => (
+                    <span key={`${c}-${idx}`} className="rounded-md bg-neutral-100 px-2 py-[2px] text-[11px]">{c}</span>
                   ))}
                 </div>
               </article>
@@ -255,7 +515,3 @@ function AdminHome() {
     </div>
   );
 }
-
-// если аватар приходит относительным путём — склеиваем
-const makeUrl = (u?: string | null) =>
-  !u ? "" : /^https?:\/\//i.test(u) ? u : `${process.env.NEXT_PUBLIC_FILES_BASE_URL || ""}${u}`;

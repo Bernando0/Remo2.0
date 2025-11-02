@@ -1,4 +1,3 @@
-// src/lib/projects.ts
 "use client";
 import { api } from "@/lib/api";
 
@@ -10,23 +9,41 @@ export type Project = {
   description?: string | null;
   cityId?: string | null;
   clientId?: string | null;
+
+  // старый формат
   categoryIds?: string[];
-  propertyType?: "APARTMENT"|"HOUSE"|"OFFICE"|"RETAIL"|"WAREHOUSE"|"OTHER" | null;
+  categories?: Array<{ id: string; name?: string; title?: string; nameRu?: string; slug?: string }>;
+
+  // новый формат (гибкий, бэкенд может прислать по-разному)
+  services?: Array<{
+    id?: string;
+    serviceId?: string;
+    service?: { id?: string; name: string; slug?: string; nameRu?: string; title?: string };
+    categoryIds?: string[];
+    categories?: Array<{ id: string; name?: string; nameRu?: string }>;
+    selectedCategories?: Array<{ category: { id: string; name?: string; nameRu?: string } }>;
+  }>;
+
+  propertyType?: "APARTMENT" | "HOUSE" | "OFFICE" | "RETAIL" | "WAREHOUSE" | "OTHER" | null;
   area?: number | null;
   budgetEstimated?: number | null;
   coverAttachmentId?: string | null;
   createdAt?: string;
   updatedAt?: string;
-  // на некоторых ответах может прийти уже categories: [{ id, name... }]
-  categories?: Array<{ id: string; name?: string; title?: string; nameRu?: string; slug?: string }>;
+};
+
+export type ProjectServiceInput = {
+  serviceId: string;
+  categoryIds: string[];
 };
 
 export type ProjectInput = {
   title: string;
   description: string;
-  cityId: string;                    // REQUIRED
-  clientId: string;                  // REQUIRED
-  categoryIds: string[];             // REQUIRED
+  cityId: string; // REQUIRED
+  clientId: string; // REQUIRED
+  categoryIds: string[]; // REQUIRED (для обратной совместимости)
+  services?: ProjectServiceInput[]; // Новый формат
   propertyType?: Project["propertyType"];
   area?: number;
   budgetEstimated?: number;
@@ -38,6 +55,7 @@ export type ProjectUpdate = {
   cityId?: string;
   clientId?: string;
   categoryIds?: string[];
+  services?: ProjectServiceInput[];
   propertyType?: Project["propertyType"];
   area?: number;
   budgetEstimated?: number;
@@ -116,18 +134,66 @@ export async function createProject(payload: ProjectInput): Promise<Project> {
   return data;
 }
 
+/**
+ * Нормализуем ответ API:
+ * - вытащим categoryIds из services.selectedCategories / services.categories / services.categoryIds
+ * - если categoryIds пуст, заполним из корневого categories
+ * - дополнительно приведём элементы services к виду с заполненными categoryIds (не ломаем исходные поля)
+ */
 export async function getProject(projectId: ProjectId): Promise<Project> {
   const { data } = await api.get(`/projects/${projectId}`);
+
+  const allCatIds = new Set<string>();
+
+  // 1) извлекаем из services (учитываем все варианты схемы)
+  if (Array.isArray(data.services)) {
+    data.services = data.services.map((s: any) => {
+      let catIds: string[] = [];
+
+      if (Array.isArray(s.categoryIds) && s.categoryIds.length) {
+        catIds = s.categoryIds.slice();
+      } else if (Array.isArray(s.categories) && s.categories.length) {
+        catIds = s.categories.map((c: any) => c?.id).filter(Boolean);
+      } else if (Array.isArray(s.selectedCategories) && s.selectedCategories.length) {
+        catIds = s.selectedCategories
+          .map((x: any) => x?.category?.id)
+          .filter(Boolean);
+      }
+
+      catIds.forEach((id: string) => allCatIds.add(id));
+
+      // дополним для удобства вызовов в UI
+      if (!Array.isArray(s.categoryIds) || s.categoryIds.length === 0) {
+        s.categoryIds = catIds;
+      }
+
+      return s;
+    });
+  }
+
+  // 2) если categoryIds пусты/не массив — заполняем из services или из корневого categories
+  const hasValidCategoryIds = Array.isArray(data.categoryIds) && data.categoryIds.length > 0;
+
+  if (!hasValidCategoryIds && allCatIds.size > 0) {
+    data.categoryIds = Array.from(allCatIds);
+  }
+
+  if ((!Array.isArray(data.categoryIds) || data.categoryIds.length === 0) && Array.isArray(data.categories)) {
+    const fromRoot = data.categories.map((c: any) => c?.id).filter(Boolean);
+    if (fromRoot.length) data.categoryIds = fromRoot;
+  }
+
   return data;
 }
 
 export async function updateProject(projectId: ProjectId, payload: ProjectUpdate): Promise<Project> {
   const clean = stripForPatch({
     ...payload,
-    propertyType: payload.propertyType || undefined, // "" -> undefined
+    propertyType: payload.propertyType || undefined,
     area: typeof payload.area === "number" ? payload.area : undefined,
     budgetEstimated: typeof payload.budgetEstimated === "number" ? payload.budgetEstimated : undefined,
   });
+
   const { data } = await api.patch(`/projects/${projectId}`, clean);
   return data;
 }
@@ -146,11 +212,9 @@ export async function uploadProjectAttachment(
   const form = new FormData();
   form.append("file", file);
   if (typeof sortOrder === "number") form.append("sortOrder", String(sortOrder));
-  const { data } = await api.post(
-    `/projects/${projectId}/attachments/upload`,
-    form,
-    { headers: { "Content-Type": "multipart/form-data" } }
-  );
+  const { data } = await api.post(`/projects/${projectId}/attachments/upload`, form, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
   return data;
 }
 

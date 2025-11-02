@@ -8,6 +8,7 @@ export type Me = {
   id?: string;
   name?: string;
   city?: string;
+  cityId?: string; 
   role?: "CLIENT" | "CONTRACTOR" | "ADMIN";
   companyName?: string;
   about?: string;
@@ -49,17 +50,21 @@ export async function deleteMyAvatar(): Promise<void> {
   await api.delete("/api/v1/users/me/avatar");
 }
 
-/** Универсальный getMe: источник правды — /auth/me */
+/**
+ * Универсальный getMe.
+ * ВАЖНО: не затираем значения из стора, если сервер не прислал поле (null/undefined).
+ */
 export async function getMe(): Promise<Me> {
   const state = useAuth.getState();
   const known = state.me;
 
   const { data } = await api.get("/api/v1/auth/me");
   const base: Me = {
-    id: data?.id,
-    name: data?.name,
-    city: data?.city,
-    role: data?.role,
+    id: data?.id ?? known?.id,
+    name: data?.name ?? known?.name,
+    city: data?.city ?? known?.city,
+    cityId: data?.cityId ?? known?.cityId, // ← сохраняем cityId из стора, если сервер его не дал
+    role: data?.role ?? known?.role,
     avatarUrl: data?.avatarUrl ?? known?.avatarUrl,
   };
 
@@ -79,7 +84,11 @@ export async function getMe(): Promise<Me> {
 }
 
 /** Обновление базовых данных пользователя */
-export async function updateProfile(payload: { name?: string; city?: string }) {
+export async function updateProfile(payload: {
+  name?: string;
+  cityId?: string | number; // ← используем cityId (принимаем string/number)
+  city?: string;            // фолбэк на случай, если API принимает строку
+}) {
   const { data } = await api.patch("/api/v1/auth/me", payload);
   return data;
 }

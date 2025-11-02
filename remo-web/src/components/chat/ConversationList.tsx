@@ -4,6 +4,9 @@ import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueries } from "@tanstack/react-query";
 import { fetchConversations, Conversation } from "@/lib/chat";
+import { api } from "@/lib/api";
+import { useAuth } from "@/stores/auth";
+import { getContractorProfile } from "@/lib/contractor";
 import {
   getProject,
   listProjectAttachments,
@@ -16,9 +19,38 @@ import {
 const toPublicUrl = (u?: string | null) =>
   !u ? "" : /^https?:\/\//i.test(u) ? u : `${process.env.NEXT_PUBLIC_FILES_BASE_URL || ""}${u}`;
 
-type Preview = { title: string; coverUrl: string | ""; projectId: string };
+type Preview = { 
+  title: string; 
+  coverUrl: string | ""; 
+  projectId: string;
+  clientName?: string;
+  contractorName?: string;
+};
 
-/** Получаем название и обложку проекта */
+/** Получаем информацию о пользователе (клиент или подрядчик) */
+async function fetchUserInfo(userId: string, role?: string) {
+  try {
+    // Если это подрядчик - используем getContractorProfile для получения названия компании
+    if (role === "CONTRACTOR") {
+      try {
+        const profile = await getContractorProfile(userId);
+        return profile.companyName || "Подрядчик";
+      } catch (err) {
+        console.error("Error fetching contractor profile:", err);
+        return "Подрядчик";
+      }
+    }
+    
+    // Для клиента пока возвращаем заглушку
+    // TODO: нужен эндпоинт для получения информации о клиенте
+    return "Клиент";
+  } catch (err) {
+    console.error("Error fetching user info:", err);
+    return role === "CONTRACTOR" ? "Подрядчик" : "Клиент";
+  }
+}
+
+/** Получаем название, обложку и имена участников проекта */
 async function fetchProjectPreview(projectId: string): Promise<Preview> {
   const p: Project = await getProject(projectId);
   let coverUrl = "";
@@ -37,10 +69,55 @@ async function fetchProjectPreview(projectId: string): Promise<Preview> {
     coverUrl = toPublicUrl(first?.url);
   }
 
+  // Получаем имена клиента и подрядчика
+  let clientName = "";
+  let contractorName = "";
+  
+  // Пробуем получить из вложенных объектов проекта
+  if ((p as any).client?.name) {
+    clientName = (p as any).client.name;
+  } else if (p.clientId) {
+    clientName = await fetchUserInfo(String(p.clientId), "CLIENT");
+  }
+  
+  // Для подрядчика обязательно получаем через getContractorProfile
+  if ((p as any).contractor?.companyName) {
+    contractorName = (p as any).contractor.companyName;
+    console.log("✅ Got contractor name from project object:", contractorName);
+  } else if (p.contractorId) {
+    try {
+      console.log("🔍 Fetching contractor profile for contractorId (userId):", p.contractorId);
+      
+      // contractorId в проекте = userId подрядчика
+      // getContractorProfile принимает userId и запрашивает /api/v1/contractor-profile/profile/{userId}
+      const contractorProfile = await getContractorProfile(String(p.contractorId));
+      
+      console.log("📦 Contractor profile received:", {
+        id: contractorProfile.id,
+        userId: contractorProfile.userId,
+        companyName: contractorProfile.companyName,
+      });
+      
+      contractorName = contractorProfile.companyName || "Подрядчик";
+      console.log("✅ Final contractor name:", contractorName);
+    } catch (err: any) {
+      console.error("❌ Error loading contractor name:", {
+        error: err.message,
+        response: err.response?.data,
+        status: err.response?.status,
+      });
+      contractorName = "Подрядчик";
+    }
+  } else {
+    console.log("⚠️ No contractorId in project");
+  }
+
   return {
     projectId,
     title: p.title || `Проект #${projectId}`,
     coverUrl: coverUrl || "",
+    clientName,
+    contractorName,
   };
 }
 
@@ -50,6 +127,8 @@ export default function ConversationList() {
   const router = useRouter();
   const sp = useSearchParams();
   const activeId = sp.get("c") ?? "";
+  const { me } = useAuth();
+  const isContractor = me?.role === "CONTRACTOR";
 
   // 1) список диалогов
   const { data: conversations = [], isLoading, error } = useQuery({
@@ -91,12 +170,14 @@ export default function ConversationList() {
         const isActive = c.id === activeId;
         const pv = c.projectId ? previewMap.get(String(c.projectId)) : undefined;
 
-        const title =
-          pv?.title ||
-          c.title ||
-          c.peerName ||
-          (c.projectId ? `Проект #${c.projectId}` : "Диалог");
-
+        const projectTitle = pv?.title || (c.projectId ? `Проект #${c.projectId}` : null);
+        
+        // Если я подрядчик - показываю имя клиента, если клиент - название компании подрядчика
+        // Сначала пробуем взять из conversation.peerName, потом из preview
+        const displayName = c.peerName || (isContractor 
+          ? (pv?.clientName || "Клиент")
+          : (pv?.contractorName || "Подрядчик"));
+        
         const cover = pv?.coverUrl || "";
 
         // Извлекаем данные из lastMessage
@@ -109,13 +190,13 @@ export default function ConversationList() {
             key={c.id}
             onClick={() => router.push(`/dashboard/chat?c=${encodeURIComponent(c.id)}`)}
             className={[
-              "w-full rounded-2xl border px-3 py-2 text-left transition",
-              isActive ? "bg-yellow-50 border-yellow-200" : "hover:bg-neutral-50",
+              "w-full rounded-2xl px-3 py-3 text-left transition",
+              isActive ? "bg-yellow-50" : "bg-white hover:bg-neutral-50",
               "flex items-center gap-3",
             ].join(" ")}
           >
             {/* превью проекта */}
-            <div className="relative h-16 w-20 shrink-0 overflow-hidden rounded-xl bg-neutral-200">
+            <div className="relative h-16 w-20 shrink-0 overflow-hidden rounded-lg bg-neutral-200">
               {cover ? (
                 <Image
                   src={cover}
@@ -129,20 +210,32 @@ export default function ConversationList() {
 
             {/* текстовая часть */}
             <div className="flex-1 min-w-0">
-              <div className="font-semibold leading-tight line-clamp-1">{title}</div>
+              {/* Имя собеседника и название проекта */}
+              <div className="flex items-baseline gap-2 mb-0.5">
+                <span className="font-semibold text-[15px] text-neutral-900">
+                  {displayName.toUpperCase()}
+                </span>
+                {projectTitle && (
+                  <span className="text-[13px] text-yellow-600 font-medium">
+                    {projectTitle}
+                  </span>
+                )}
+              </div>
+              
+              {/* Последнее сообщение */}
               {lastMessageText ? (
-                <div className="mt-1 text-[13px] text-neutral-600 line-clamp-1">
+                <div className="text-[13px] text-neutral-600 line-clamp-1">
                   {lastMessageText}
                 </div>
               ) : (
-                <div className="mt-1 text-[13px] text-neutral-400">Сообщений пока нет</div>
+                <div className="text-[13px] text-neutral-400">Сообщений пока нет</div>
               )}
             </div>
 
             {/* правая часть: время и счётчик */}
-            <div className="flex flex-col items-end gap-1 shrink-0 pl-2">
+            <div className="flex flex-col items-end gap-1.5 shrink-0 pl-2">
               {lastMessageTime && (
-                <div className="text-[12px] text-neutral-500">
+                <div className="text-[12px] text-neutral-400">
                   {new Date(lastMessageTime).toLocaleTimeString("ru-RU", {
                     hour: "2-digit",
                     minute: "2-digit",
@@ -150,7 +243,7 @@ export default function ConversationList() {
                 </div>
               )}
               {hasUnread && (
-                <div className="flex h-5 w-5 items-center justify-center rounded-full bg-yellow-400 text-[11px] font-semibold text-white">
+                <div className="flex h-5 min-w-[20px] px-1.5 items-center justify-center rounded-full bg-yellow-400 text-[11px] font-bold text-white">
                   {c.unreadCount}
                 </div>
               )}

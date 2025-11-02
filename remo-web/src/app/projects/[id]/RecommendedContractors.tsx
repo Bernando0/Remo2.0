@@ -3,17 +3,16 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { ContactButton } from "@/components/chat/ContactButton";
+import { useAuth } from "@/stores/auth";
 import {
-  fetchRecommendedContractorsForProject,
+  fetchRecommendedContractorsByProject,
   type RecContractor,
 } from "@/lib/recommendations";
-import { useAuth } from "@/stores/auth";
 
+/** ───── Вспомогательные UI ─────────────────────────────── */
 function Gallery3({ photos }: { photos?: string[] }) {
   if (!photos?.length) return null;
   return (
@@ -43,23 +42,31 @@ function Chips({ items }: { items?: string[] }) {
   );
 }
 
+/** ───── Компонент ──────────────────────────────────────── */
 export default function RecommendedContractors({
   projectId,
+  // оставляем проп, но не используем — чтобы не ломать вызовы
+  projectCityId,
 }: {
   projectId: string;
+  projectCityId?: string | null;
 }) {
   const { me } = useAuth();
   const isContractor = me?.role === "CONTRACTOR";
-  const [city, setCity] = useState<string>("");
 
   const query = useQuery({
-    queryKey: ["rec", "project", projectId, "contractors", city || null, 12],
+    queryKey: ["rec", "project", projectId, "contractors", 12],
     queryFn: () =>
-      fetchRecommendedContractorsForProject(projectId, {
-        city: city || undefined,
+      fetchRecommendedContractorsByProject(projectId, {
         take: 12,
+        // никаких фильтров по городу — только то, что подберёт бэк по услугам/категориям
       }),
     enabled: Boolean(projectId),
+    retry: (count, err: any) => {
+      if (err?.response?.status === 404) return false;
+      return count < 2;
+    },
+    staleTime: 60_000,
   });
 
   const items: RecContractor[] = query.data?.items ?? [];
@@ -68,22 +75,27 @@ export default function RecommendedContractors({
     <section className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-lg font-semibold">Рекомендованные исполнители</h3>
-        <div className="flex items-center gap-2">
-          <Input
-            placeholder="Город…"
-            value={city}
-            onChange={(e) => setCity(e.target.value)}
-            className="h-9 w-40"
-          />
-          <Button variant="secondary" onClick={() => query.refetch()}>
-            Обновить
-          </Button>
-        </div>
+        <Button variant="secondary" onClick={() => query.refetch()}>
+          Обновить
+        </Button>
       </header>
 
       {query.isLoading && <div>Загрузка…</div>}
-      {!query.isLoading && items.length === 0 && (
-        <div className="text-sm text-neutral-600">Пока нет рекомендаций</div>
+
+      {query.isError && (
+        <div className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          Не удалось загрузить рекомендации
+          <div className="mt-1 text-xs text-red-600/80">
+            {(query as any)?.error?.response?.status}{" "}
+            {(query as any)?.error?.response?.statusText}
+          </div>
+        </div>
+      )}
+
+      {!query.isLoading && !query.isError && items.length === 0 && (
+        <div className="text-sm text-neutral-600">
+          Пока нет рекомендаций
+        </div>
       )}
 
       <div className="grid gap-3">
@@ -94,18 +106,26 @@ export default function RecommendedContractors({
           >
             <Link href={`/contractors/${c.id}`} className="block">
               <div className="flex items-center justify-between">
-                <div className="font-medium">
-                  {c.name || `Исполнитель #${c.id}`}
+                <div className="font-medium">{c.name || `Исполнитель #${c.id}`}</div>
+
+                <div className="flex items-center gap-2">
+                  {typeof (c as any).matchScore === "number" && (
+                    <div className="text-xs rounded-full bg-neutral-100 px-2 py-0.5">
+                      score {(c as any).matchScore.toFixed(2)}
+                    </div>
+                  )}
+                  {typeof c.rating === "number" && (
+                    <div className="text-xs rounded-full bg-neutral-100 px-2 py-0.5">
+                      ★ {c.rating.toFixed(1)}
+                    </div>
+                  )}
                 </div>
-                {typeof c.rating === "number" && (
-                  <div className="text-xs rounded-full bg-neutral-100 px-2 py-0.5">
-                    ★ {c.rating.toFixed(1)}
-                  </div>
-                )}
               </div>
 
+              {/* Просто показываем город (если есть), но НЕ фильтруем по нему */}
               <div className="text-sm text-neutral-600">
-                {c.city || "Город не указан"}
+                {(c as any).cityName ||
+                  ((c as any).cityId ? `Город ID: ${(c as any).cityId}` : "Город не указан")}
               </div>
 
               <Chips items={c.categories} />
@@ -118,7 +138,6 @@ export default function RecommendedContractors({
             </Link>
 
             <div className="mt-3 flex gap-2">
-              {/* Кнопка для связи клиента с исполнителем */}
               {!isContractor && (
                 <ContactButton
                   mode="client"
@@ -126,7 +145,6 @@ export default function RecommendedContractors({
                   contractorId={c.id}
                 />
               )}
-
               <Link href={`/contractors/${c.id}`}>
                 <Button variant="outline">Профиль</Button>
               </Link>

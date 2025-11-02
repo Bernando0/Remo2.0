@@ -1,8 +1,9 @@
+// src/components/layout/Sidebar.tsx
 "use client";
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import {
   Home,
@@ -13,11 +14,14 @@ import {
   Bell,
   Globe,
   ChevronDown,
+  LogOut,
 } from "lucide-react";
 import { getMe } from "@/lib/me";
 import { useAuth } from "@/stores/auth";
+import Image from "next/image";
 
-// ───────────────────────── helpers
+
+/* ───────── helpers ───────── */
 function cx(...cls: Array<string | false | undefined>) {
   return cls.filter(Boolean).join(" ");
 }
@@ -41,12 +45,9 @@ function NavLink({
   label: string;
   icon?: React.ReactNode;
   trailing?: React.ReactNode;
-  exact?: boolean; // активен только при точном совпадении пути
+  exact?: boolean;
 }) {
   const pathname = usePathname();
-
-  // для exact=true активен ТОЛЬКО при полном совпадении
-  // иначе — активен на самом пути и его дочерних (prefix match)
   const active = exact
     ? pathname === href
     : pathname === href || pathname.startsWith(href + "/");
@@ -57,7 +58,7 @@ function NavLink({
       className={cx(
         "flex items-center gap-2 rounded-lg px-3 py-2 text-[14px] transition",
         active
-          ? "bg-yellow-50 text-neutral-900 shadow-[inset_2px_0_0_#FACC15]"
+          ? "bg-yellow-50 text-neutral-900 shadow-[inset_2px_0_#FACC15]"
           : "text-neutral-700 hover:bg-neutral-100"
       )}
     >
@@ -68,13 +69,15 @@ function NavLink({
   );
 }
 
-// ───────────────────────── component
+/* ───────── component ───────── */
 export default function Sidebar() {
-  // 0) Стабилизируем первый рендер (SSR == первый клиентский)
+  const router = useRouter();
+
+  // стабилизация SSR/CSR
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
-  // 1) токен только на клиенте
+  // токен (только на клиенте)
   const token =
     typeof window !== "undefined"
       ? useAuth.getState().accessToken ||
@@ -88,8 +91,10 @@ export default function Sidebar() {
         })()
       : undefined;
 
-  // 2) берём me из стора и, при наличии токена, дотягиваем из API
-  const { me: meFromStore, loading: loadingStore } = useAuth();
+  // auth store
+  const { me: meFromStore, loading: loadingStore, logout } = useAuth();
+
+  // дотягиваем me из API, если есть токен
   const { data: meFromQuery, isLoading: loadingQuery } = useQuery({
     queryKey: ["me"],
     queryFn: getMe,
@@ -100,12 +105,10 @@ export default function Sidebar() {
   const me = meFromStore ?? meFromQuery;
   const loading = loadingStore || loadingQuery;
 
-  // 3) до mount считаем гостем, чтобы не было гидрации-мисматча
   const isGuest = mounted ? !me : true;
   const isClient = mounted && me?.role === "CLIENT";
   const isContractor = mounted && me?.role === "CONTRACTOR";
 
-  // 4) стабильные выводимые значения и ссылки
   const displayName = mounted
     ? loading
       ? "Загрузка…"
@@ -119,35 +122,44 @@ export default function Sidebar() {
   // одна «Главная»: гость → "/", авторизованный → "/dashboard"
   const homeHref = mounted && !isGuest ? "/dashboard" : "/";
 
+  const handleLogout = () => {
+    logout();
+    // гарантированно уходим на главную
+    if (typeof window !== "undefined") {
+      window.location.href = "/";
+    } else {
+      router.push("/");
+    }
+  };
+
   return (
     <aside
       className="
-      fixed left-0 top-0 z-30 hidden md:flex md:flex-col
-      h-screen w-[280px] border-r bg-white p-4
-      overflow-y-auto
-    "
+        fixed left-0 top-0 z-30 hidden md:flex md:flex-col
+        h-screen w-[280px] border-r bg-white p-4
+        overflow-y-auto
+      "
     >
       {/* Логотип */}
-      <div className="mb-5 flex items-center gap-2">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-yellow-400">
-          <span className="text-lg">⌂</span>
-        </div>
-        <div className="text-lg font-semibold">Remo</div>
+      <div className="flex w-full justify-center">
+        <Link href={homeHref} className="flex items-center gap-2">
+          <Image
+            src="/img/RemoLogo.svg"   // лежит в /public/img
+            alt="Remo"
+            width={80}
+            height={80}
+            priority
+            className="h-32 w-32 rounded-lg object-contain"
+          />
+        </Link>
       </div>
 
-      {/* «Вы вошли как» */}
-      <div className="mb-4 rounded-xl border bg-neutral-50 p-3">
-        <div className="text-[12px] text-neutral-500">Вы вошли как</div>
-        <div className="mt-1 text-[14px] font-medium">{displayName}</div>
-        <div className="mt-0.5 text-[12px] text-neutral-500">Роль: {displayRole}</div>
-      </div>
+      
 
       {/* Меню */}
-      <nav className="space-y-1">
-        {/* точная активность для Главной */}
+      <nav className="mb-4 space-y-1">
         <NavLink href={homeHref} label="Главная" icon={<Home size={16} />} exact />
 
-        {/* Публичный пункт — только после mount, чтобы не мигал */}
         {mounted && isGuest && (
           <NavLink href="/contractors" label="Исполнители" icon={<Users size={16} />} />
         )}
@@ -167,26 +179,26 @@ export default function Sidebar() {
         )}
       </nav>
 
+      <hr></hr>
+
       {/* Чат/уведомления */}
       <div className="mt-4 space-y-1">
         <NavLink
           href={mounted && !isGuest ? "/dashboard/chat" : "/login"}
           label="Чат"
           icon={<MessageSquare size={16} />}
-          trailing={<Badge>1</Badge>}
         />
-        <NavLink
+        {/* <NavLink
           href={mounted && !isGuest ? "/dashboard/notifications" : "/login"}
           label="Уведомления"
           icon={<Bell size={16} />}
-          trailing={<Badge>2</Badge>}
-        />
+        /> */}
       </div>
 
       {/* Низ сайдбара */}
       <div className="mt-auto space-y-3">
         {/* Язык */}
-        <button
+        {/* <button
           type="button"
           className="flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-[14px] text-neutral-700 hover:bg-neutral-50"
         >
@@ -195,17 +207,10 @@ export default function Sidebar() {
             Рус
           </span>
           <ChevronDown size={16} />
-        </button>
+        </button> */}
 
-        {/* Профиль / Войти */}
-        {isGuest ? (
-          <Link
-            href="/login"
-            className="block rounded-xl border p-2 text-center text-[14px] font-medium hover:bg-neutral-50"
-          >
-            Войти / Зарегистрироваться
-          </Link>
-        ) : (
+        {/* Профиль */}
+        {!isGuest ? (
           <Link
             href="/dashboard/profile"
             className="flex items-center gap-2 rounded-xl border p-2 hover:bg-neutral-50"
@@ -224,6 +229,25 @@ export default function Sidebar() {
               </div>
             </div>
           </Link>
+        ) : (
+          <Link
+            href="/login"
+            className="block rounded-xl border p-2 text-center text-[14px] font-medium hover:bg-neutral-50"
+          >
+            Войти / Зарегистрироваться
+          </Link>
+        )}
+
+        {/* ➜ Кнопка «Выйти» для авторизованных */}
+        {!isGuest && (
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-[14px] text-red-600 hover:bg-red-50"
+          >
+            <LogOut size={16} />
+            Выйти
+          </button>
         )}
       </div>
     </aside>

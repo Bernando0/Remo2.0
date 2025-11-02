@@ -45,13 +45,7 @@ export default function LoginPage() {
     <main className="mx-auto max-w-md p-6">
       <h1 className="text-2xl font-semibold mb-4">Вход</h1>
       
-      {/* DEBUG INFO */}
-      {process.env.NODE_ENV === "development" && (
-        <div className="mb-4 p-2 bg-gray-100 rounded text-xs">
-          <div>Token: {accessToken ? "✅ Есть" : "❌ Нет"}</div>
-          <div>User: {me?.name || "❌ Нет"}</div>
-        </div>
-      )}
+      
       
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-3">
         <div>
