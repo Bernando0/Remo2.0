@@ -43,7 +43,6 @@ function deriveCategoryNames(c: ContractorListItem): string[] {
     }
 
     // 2c) categoryIds -> пробуем замапить через справочник категорий внутри svc.service?.categories
-    // (некоторые ответы бэка кладут словарь категорий в поле service.categories)
     for (const svc of (c as any).services as any[]) {
       if (!Array.isArray(svc?.categoryIds) || !svc?.service?.categories) continue;
       const dict: CatLike[] = svc.service.categories;
@@ -97,39 +96,61 @@ export default function ContractorCard({ c }: { c: ContractorListItem }) {
     }
   };
 
-  const visible = chips.slice(0, 2);
+  const visible = chips.slice(0, 3);
   const more = Math.max(0, chips.length - visible.length);
 
   return (
-    <article className="rounded-2xl border bg-white p-4 hover:shadow-sm transition">
-      {/* шапку делаем кликабельной → профиль исполнителя */}
-      <Link href={`/contractors/${c.id}`} className="flex items-center gap-3">
-        <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-2xl bg-neutral-200">
-          {c.avatarUrl ? (
-            <Image
-              src={c.avatarUrl}
-              alt={title}
-              fill
-              sizes="48px"
-              className="object-cover"
-              unoptimized
-            />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center text-sm text-neutral-500">—</div>
-          )}
-        </div>
-        <div className="min-w-0">
-          <div className="font-semibold leading-tight truncate">{title}</div>
-          {city && <div className="text-xs text-neutral-500 mt-0.5">{city}</div>}
+    <article className="rounded-2xl border bg-white p-4 hover:shadow-md transition-shadow">
+      {/* Шапка с аватаром и именем */}
+      <Link href={`/contractors/${c.id}`} className="block">
+        <div className="flex items-center gap-3 mb-3">
+          <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-full bg-neutral-200">
+            {c.avatarUrl ? (
+              <Image
+                src={c.avatarUrl}
+                alt={title}
+                fill
+                sizes="48px"
+                className="object-cover"
+                unoptimized
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center text-sm text-neutral-500">
+                {title.charAt(0).toUpperCase()}
+              </div>
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="font-semibold text-base leading-tight truncate hover:text-neutral-700">
+              {title}
+            </div>
+            {city && (
+              <div className="text-xs text-neutral-500 mt-1 flex items-center gap-1">
+                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+                </svg>
+                {city}
+              </div>
+            )}
+          </div>
         </div>
       </Link>
 
+      {/* Описание */}
+      {c.about && (
+        <p className="text-sm text-neutral-600 line-clamp-2 mb-3">
+          {c.about}
+        </p>
+      )}
+
+      {/* Категории в виде пилюль */}
       {(visible.length > 0 || more > 0) && (
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-1.5 mb-3">
           {visible.map((name, i) => (
             <span
               key={`${name}-${i}`}
-              className="inline-flex items-center rounded-full border px-3 py-1 text-xs text-neutral-800 bg-white"
+              className="inline-flex items-center rounded-full bg-neutral-100 px-2.5 py-1 text-xs font-medium text-neutral-700 border border-neutral-200"
               title={name}
             >
               {name}
@@ -137,8 +158,8 @@ export default function ContractorCard({ c }: { c: ContractorListItem }) {
           ))}
           {more > 0 && (
             <span
-              className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-neutral-100 text-xs text-neutral-600"
-              title={chips.slice(2).join(", ")}
+              className="inline-flex items-center justify-center rounded-full bg-neutral-200 px-2.5 py-1 text-xs font-semibold text-neutral-600"
+              title={chips.slice(3).join(", ")}
             >
               +{more}
             </span>
@@ -146,18 +167,8 @@ export default function ContractorCard({ c }: { c: ContractorListItem }) {
         </div>
       )}
 
-      {c.about && <p className="mt-3 line-clamp-2 text-sm text-neutral-700">{c.about}</p>}
-
-      <div className="mt-4 flex gap-2">
-        <button
-          type="button"
-          onClick={() => setPickOpen(true)}
-          className="inline-flex h-9 items-center rounded-lg bg-black px-3 text-sm text-white disabled:opacity-60"
-          disabled={loading}
-        >
-          {loading ? "Открываем…" : "Написать"}
-        </button>
-      </div>
+      {/* Кнопка действия */}
+      
 
       <ProjectPickerDialog
         open={pickOpen}
