@@ -3,7 +3,8 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { ReactNode } from "react";
+import { ReactNode, MouseEvent } from "react";
+import FavoriteButton from "@/components/FavoriteButton"; // ← добавили
 
 /** Склеиваем относительные пути из API в публичные URL */
 function makePublicUrl(u?: string | null) {
@@ -26,6 +27,10 @@ type ProjectCardProps = {
   propertyType?: string | null;
   area?: number | null;
   actions?: ReactNode;
+
+  /** Новые опции избранного */
+  showFavorite?: boolean;          // показать кнопку
+  favoriteInitial?: boolean;       // изначально в избранном?
 };
 
 const PROPERTY_LABEL: Record<string, string> = {
@@ -48,6 +53,8 @@ export function ProjectCard({
   propertyType,
   area,
   actions,
+  showFavorite = true,
+  favoriteInitial = false,
 }: ProjectCardProps) {
   // 1) Фото: показываем до 3 превью
   const displayPhotos =
@@ -79,8 +86,29 @@ export function ProjectCard({
       ? "grid-cols-2"
       : "grid-cols-3";
 
+  // чтобы клик по сердцу не проваливался в <Link>
+  const stop = (e: MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+  };
+
   return (
-    <article className="rounded-2xl border bg-white overflow-hidden transition hover:shadow-lg">
+    <article className="relative rounded-2xl border bg-white overflow-hidden transition hover:shadow-lg">
+      {/* Избранное в правом верхнем углу */}
+      {showFavorite && (
+        <div className="absolute right-3 top-3 z-10">
+          <div onMouseDown={stop} onClick={stop}>
+            <FavoriteButton
+              id={id}
+              kind="project"
+              initial={favoriteInitial}
+              size="sm"
+              invalidate={[["favorites", "projects"]]}
+            />
+          </div>
+        </div>
+      )}
+
       <Link href={`/projects/${id}`} className="block">
         <div className="p-4 space-y-3">
           {/* Заголовок */}

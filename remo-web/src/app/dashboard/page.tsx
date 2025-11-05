@@ -1,3 +1,4 @@
+// src/app/(dashboard)/DashboardHome.tsx
 "use client";
 
 import Link from "next/link";
@@ -11,21 +12,19 @@ import {
 import { listMyProjects, listProjectAttachments } from "@/lib/projects";
 import ContractorCard from "@/components/contractor/ContractorCard";
 import { searchContractors } from "@/lib/contractors";
+import FavoriteButton from "@/components/FavoriteButton";
+import {
+  listFavoriteProjects,
+  listFavoriteContractors, // ⬅️ добавлено
+  makeUrl as makeFileUrl,
+} from "@/lib/favorites";
 
 // формат "до 900 000 ₸"
 const fmtKZT = (n?: number | null) =>
   typeof n === "number" ? `${n.toLocaleString("ru-KZ")} ₸` : "—";
 
 // если аватар/фото приходит относительным путём — склеиваем
-const makeUrl = (u?: string | null) =>
-  !u
-    ? ""
-    : /^https?:\/\//i.test(u)
-    ? u
-    : `${
-        process.env.NEXT_PUBLIC_FILES_BASE_URL ||
-        `http://${process.env.NEXT_PUBLIC_API_HOST ?? "185.47.167.143"}:${process.env.NEXT_PUBLIC_API_PORT ?? "3005"}`
-      }${u.startsWith("/") ? "" : "/"}${u}`;
+const makeUrl = (u?: string | null) => makeFileUrl(u);
 
 // ───────────────────────────────────────────────
 // Родитель: только me-запрос и роутинг по ролям
@@ -57,9 +56,20 @@ function ClientHome() {
     staleTime: 60_000,
   });
 
+  // Рандом/подборка исполнителей для блока «Рекомендуемые»
   const { data: contractors = [], isLoading: contractorsLoading } = useQuery({
     queryKey: ["home-contractors"],
     queryFn: () => searchContractors({ take: 4 }),
+    staleTime: 60_000,
+  });
+
+  // ⬇️ НОВОЕ: реальные избранные исполнители клиента
+  const {
+    data: favCons = { items: [] as any[] },
+    isLoading: favConsLoading,
+  } = useQuery({
+    queryKey: ["favorites", "contractors", { take: 8 }],
+    queryFn: () => listFavoriteContractors({ take: 8 }),
     staleTime: 60_000,
   });
 
@@ -75,38 +85,14 @@ function ClientHome() {
   ];
 
   const faqs = [
-    {
-      q: "Что такое Remo Pro?",
-      a: "Платформа для поиска исполнителей и организации ремонта. Создайте проект — и получите отклики от проверенных специалистов.",
-    },
-    {
-      q: "Как найти подрядчика?",
-      a: "Выберите категории или введите запрос в поиске. Можно также создать проект — исполнители сами предложат свои услуги.",
-    },
-    {
-      q: "Сколько это стоит?",
-      a: "Для клиентов Remo бесплатен. Вы оплачиваете только работу исполнителя напрямую.",
-    },
-    {
-      q: "Как выбрать исполнителя?",
-      a: "Смотрите рейтинг, отзывы, опыт и примеры работ. Можно добавить нескольких кандидатов в проект и сравнить предложения.",
-    },
-    {
-      q: "Как оставить отзыв?",
-      a: "После завершения проекта откройте карточку и оставьте отзыв. Это помогает другим пользователям выбрать надёжного специалиста.",
-    },
-    {
-      q: "Можно ли работать с несколькими подрядчиками?",
-      a: "Да. Вы можете приглашать нескольких исполнителей, обсуждать условия и выбрать лучшего.",
-    },
-    {
-      q: "Как начать чат с исполнителем?",
-      a: "Перейдите в проект, нажмите «Написать» рядом с исполнителем. Общение и передача файлов происходят в Remo Pro.",
-    },
-    {
-      q: "Безопасно ли использовать Remo?",
-      a: "Да, все пользователи проходят базовую проверку. Ваши персональные данные и платежные реквизиты надёжно защищены.",
-    },
+    { q: "Что такое Remo Pro?", a: "Платформа для поиска исполнителей и организации ремонта. Создайте проект — и получите отклики от проверенных специалистов." },
+    { q: "Как найти подрядчика?", a: "Выберите категории или введите запрос в поиске. Можно также создать проект — исполнители сами предложат свои услуги." },
+    { q: "Сколько это стоит?", a: "Для клиентов Remo бесплатен. Вы оплачиваете только работу исполнителя напрямую." },
+    { q: "Как выбрать исполнителя?", a: "Смотрите рейтинг, отзывы, опыт и примеры работ. Можно добавить нескольких кандидатов в проект и сравнить предложения." },
+    { q: "Как оставить отзыв?", a: "После завершения проекта откройте карточку и оставьте отзыв. Это помогает другим пользователям выбрать надёжного специалиста." },
+    { q: "Можно ли работать с несколькими подрядчиками?", a: "Да. Вы можете приглашать нескольких исполнителей, обсуждать условия и выбрать лучшего." },
+    { q: "Как начать чат с исполнителем?", a: "Перейдите в проект, нажмите «Написать» рядом с исполнителем. Общение и передача файлов происходят в Remo Pro." },
+    { q: "Безопасно ли использовать Remo?", a: "Да, все пользователи проходят базовую проверку. Ваши персональные данные и платежные рекизиты защищены." },
   ];
 
   return (
@@ -138,6 +124,30 @@ function ClientHome() {
         )}
       </section>
 
+      {/* ⬇️ НОВОЕ: Избранные исполнители */}
+      <section className="rounded-2xl border bg-white p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-[28px] font-extrabold leading-tight">
+            Избранные исполнители{favConsLoading ? "" : ` (${favCons.items.length})`}
+          </h2>
+          <Link href="/dashboard/favorites" className="rounded-full border px-3 py-1 text-sm hover:bg-neutral-50">
+            Все избранные
+          </Link>
+        </div>
+
+        {favConsLoading ? (
+          <div className="text-sm text-neutral-600">Загрузка избранных…</div>
+        ) : favCons.items.length === 0 ? (
+          <div className="text-sm text-neutral-600">Пока нет избранных исполнителей.</div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            {favCons.items.map((c: any) => (
+              <ContractorCard key={c.id} c={c} />
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Услуги */}
       <section className="rounded-2xl border bg-white p-4">
         <div className="mb-3 flex items-center justify-between">
@@ -154,9 +164,6 @@ function ClientHome() {
       <section className="rounded-2xl border bg-white p-4">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-[28px] font-extrabold leading-tight">Рекомендуемые исполнители</h2>
-          <Link href="/contractors" className="rounded-full border px-3 py-1 text-sm hover:bg-neutral-50">
-            Больше
-          </Link>
         </div>
 
         {contractorsLoading ? (
@@ -206,7 +213,6 @@ function MiniProjectCard({ p }: { p: any /* Project */ }) {
           .slice(0, 3);
 
   // 2) Достаём услуги/категории из разных форматов проекта
-  //    — предпочтительно из services[].selectedCategories[].category.name
   const chips: string[] = [];
 
   if (Array.isArray(p?.services) && p.services.length) {
@@ -247,7 +253,6 @@ function MiniProjectCard({ p }: { p: any /* Project */ }) {
     }
   }
 
-  // уберём дубликаты и обрежем до 6 чипсов для компактности
   const uniqChips = Array.from(new Set(chips)).slice(0, 6);
 
   return (
@@ -333,46 +338,21 @@ function ContractorHome({ me }: { me: any }) {
     queryFn: () =>
       fetchRecommendedProjectsByContractor(String(me.id), {
         take: 8,
-        // фильтруем по cityId на клиенте: сервер подбирает по услугам/категориям
         cityId: (me as any)?.cityId || undefined,
       }),
     staleTime: 60_000,
   });
 
-  // Хардкод избранных
-  const favorites = [
-    {
-      id: 1,
-      title: "ОФИС ПОД АРЕНДУ 45 М²",
-      desc: "Нужно обновить электрику, сделать ровный потолок и покрытие под ламинат.",
-      chips: ["ЭЛЕКТРИКА", "ПОЛЫ", "+5"],
-      budget: 900_000,
-      ago: "3 дня назад",
-      cta: "Клиент ответил",
-    },
-    {
-      id: 2,
-      title: "ОФИС ПОД АРЕНДУ 45 М²",
-      desc: "Нужно обновить электрику, сделать ровный потолок и покрытие под ламинат.",
-      chips: ["ЭЛЕКТРИКА", "ПОЛЫ", "+5"],
-      budget: 900_000,
-      ago: "3 дня назад",
-      cta: "Отклик отправлен",
-    },
-    {
-      id: 3,
-      title: "ОФИС ПОД АРЕНДУ 45 М²",
-      desc: "Нужно обновить электрику, сделать ровный потолок и покрытие под ламинат.",
-      chips: ["ЭЛЕКТРИКА", "ПОЛЫ", "+5"],
-      budget: 900_000,
-      ago: "3 дня назад",
-      cta: "Отклик отправлен",
-    },
-  ];
+  // РЕАЛЬНЫЕ избранные проекты подрядчика
+  const { data: fav = { items: [] as any[] }, isLoading: favLoading } = useQuery({
+    queryKey: ["favorites", "projects", { take: 6 }],
+    queryFn: () => listFavoriteProjects({ take: 6 }),
+    staleTime: 60_000,
+  });
 
   return (
     <div className="space-y-6">
-      {/* Приветствие + сообщения */}
+      {/* Приветствие + сообщения (как было) */}
       <section className="rounded-2xl border bg-white p-4">
         <div className="flex flex-col gap-4 xl:flex-row xl:items-start">
           {/* Лево */}
@@ -397,7 +377,7 @@ function ContractorHome({ me }: { me: any }) {
             </div>
           </div>
 
-          {/* Право — сообщения (заглушки) */}
+          {/* Право — сообщения (заглушки оставим) */}
           <div className="grid w-full gap-2 sm:grid-cols-2 xl:w-[520px]">
             {["Иван", "Иван", "Иван", "Иван"].map((who, i) => (
               <div key={i} className="flex items-start gap-2 rounded-xl border p-3">
@@ -415,51 +395,87 @@ function ContractorHome({ me }: { me: any }) {
         </div>
       </section>
 
-      {/* Избранные (хардкод) */}
+      {/* Избранные (реальные) */}
       <section className="rounded-2xl border bg-white p-4">
-        <div className="mb-3">
-          <h2 className="text-[28px] font-extrabold leading-tight">Избранные (3)</h2>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-[28px] font-extrabold leading-tight">
+            Избранные{favLoading ? "" : ` (${fav.items.length})`}
+          </h2>
+          <Link href="/dashboard/favorites" className="rounded-full border px-3 py-1 text-sm hover:bg-neutral-50">
+            Все избранные
+          </Link>
         </div>
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {favorites.map((j) => (
-            <article key={j.id} className="rounded-2xl border p-3">
-              <h3 className="mb-1 text-sm font-semibold">{j.title}</h3>
-              <p className="mb-2 text-[13px] text-neutral-600">{j.desc}</p>
-              <div className="mb-2 flex gap-2">
-                <div className="h-16 w-24 rounded-md bg-neutral-200" />
-                <div className="h-16 w-24 rounded-md bg-neutral-200" />
-                <div className="h-16 w-24 rounded-md bg-neutral-200" />
-              </div>
-              <div className="mb-2 flex flex-wrap gap-1">
-                {j.chips.map((chip) => (
-                  <span key={chip} className="rounded-md bg-neutral-100 px-2 py-[2px] text-[11px]">
-                    {chip}
+
+        {favLoading ? (
+          <div className="text-sm text-neutral-600">Загрузка избранных…</div>
+        ) : fav.items.length === 0 ? (
+          <div className="text-sm text-neutral-600">Пока нет избранных проектов.</div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {fav.items.map((p) => (
+              <article key={p.id} className="rounded-2xl border p-3">
+                <h3 className="mb-1 text-sm font-semibold">{p.title}</h3>
+                {p.description && (
+                  <p className="mb-2 text-[13px] text-neutral-600 line-clamp-3">{p.description}</p>
+                )}
+
+                <div className="mb-2 flex gap-2">
+                  {(p.photos?.length ? p.photos : [null, null, null]).slice(0, 3).map((u: string | null, i: number) =>
+                    u ? (
+                      <Image
+                        key={i}
+                        src={makeUrl(u)}
+                        alt=""
+                        width={96}
+                        height={64}
+                        className="h-16 w-24 rounded-md object-cover"
+                      />
+                    ) : (
+                      <div key={i} className="h-16 w-24 rounded-md bg-neutral-200" />
+                    )
+                  )}
+                </div>
+
+                <div className="mb-2 flex flex-wrap gap-1">
+                  {(p.categories ?? []).slice(0, 3).map((c: string, idx: number) => (
+                    <span key={`${c}-${idx}`} className="rounded-md bg-neutral-100 px-2 py-[2px] text-[11px]">{c}</span>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between text-[12px] text-neutral-600">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="rounded-md bg-yellow-100 px-1.5 py-[2px] font-medium text-yellow-900">
+                      {fmtKZT(p.budget)}
+                    </span>
                   </span>
-                ))}
-              </div>
-              <div className="flex items-center justify-between text-[12px] text-neutral-600">
-                <span className="inline-flex items-center gap-1">
-                  <span className="rounded-md bg-yellow-100 px-1.5 py-[2px] font-medium text-yellow-900">
-                    {fmtKZT(j.budget)}
-                  </span>
-                </span>
-                <span>{j.ago}</span>
-              </div>
-              <button className="mt-3 h-9 w-full rounded-lg bg-black text-sm font-medium text-white hover:bg-neutral-900">
-                {j.cta}
-              </button>
-            </article>
-          ))}
-        </div>
+                  <span>{p.created ? new Date(p.created).toLocaleDateString("ru-RU") : ""}</span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <Link
+                    href={`/projects/${p.id}`}
+                    className="inline-flex h-9 items-center justify-center rounded-lg border text-sm hover:bg-neutral-50"
+                  >
+                    Открыть
+                  </Link>
+                  <FavoriteButton
+                    id={p.id}
+                    kind="project"
+                    initial={true}
+                    className="h-9 w-full justify-center"
+                    invalidate={[["favorites", "projects"]]}
+                  />
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
       </section>
 
-      {/* Рекомендуемые проекты */}
+      {/* Рекомендуемые проекты + кнопка «в избранное» */}
       <section className="rounded-2xl border bg-white p-4">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-[28px] font-extrabold leading-tight">Рекомендуемые проекты</h2>
-          <Link href="/dashboard/recommendations" className="rounded-full border px-3 py-1 text-sm hover:bg-neutral-50">
-            Больше
-          </Link>
         </div>
 
         {recLoading ? (
@@ -470,8 +486,20 @@ function ContractorHome({ me }: { me: any }) {
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             {rec!.items!.map((p) => (
               <article key={p.id} className="rounded-2xl border p-3">
-                <h3 className="mb-1 text-sm font-semibold">{p.title}</h3>
-                <p className="mb-2 text-[13px] text-neutral-600 line-clamp-3">{p.description}</p>
+                <div className="mb-2 flex items-start justify-between gap-2">
+                  <h3 className="text-sm font-semibold line-clamp-1">{p.title}</h3>
+                  <FavoriteButton
+                    id={p.id}
+                    kind="project"
+                    initial={false}
+                    size="sm"
+                    invalidate={[["favorites", "projects"]]}
+                  />
+                </div>
+
+                {p.description && (
+                  <p className="mb-2 text-[13px] text-neutral-600 line-clamp-3">{p.description}</p>
+                )}
                 <div className="mb-2 flex gap-2">
                   {(p.photos?.length ? p.photos : [null, null, null]).slice(0, 3).map((u, i) =>
                     u ? (
