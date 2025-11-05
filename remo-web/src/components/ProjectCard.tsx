@@ -98,13 +98,8 @@ export function ProjectCard({
       {showFavorite && (
         <div className="absolute right-3 top-3 z-10">
           <div onMouseDown={stop} onClick={stop}>
-            <FavoriteButton
-              id={id}
-              kind="project"
-              initial={favoriteInitial}
-              size="sm"
-              invalidate={[["favorites", "projects"]]}
-            />
+            
+
           </div>
         </div>
       )}
